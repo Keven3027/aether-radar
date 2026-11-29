@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Aether Radar — pre-token protocols ranked by implied value</title>
+<title>Aether Radar v2 — 758 protocols, three lanes, held-out validated</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -11,38 +11,45 @@
   <div class="brand">
     <span class="mark" aria-hidden="true"></span>
     <div>
-      <h1>AETHER RADAR</h1>
-      <p class="sub">pre-token protocols ranked by regression-implied value</p>
+      <h1>AETHER RADAR <span class="vtag">v2</span></h1>
+      <p class="sub">category-stratified regression · every term earns its seat on held-out tests · <span id="asof"></span></p>
     </div>
   </div>
-  <div class="topstats" id="topstats"></div>
   <nav class="topnav">
-    <button id="btn-live" class="ghost" type="button">Live tokens</button>
-    <button id="btn-method" class="ghost" type="button">Methodology</button>
+    <a href="#cover" class="ghost" data-nav>Board</a>
+    <a href="#odds" class="ghost" data-nav>Launch odds</a>
+    <a href="#method" class="ghost" data-nav id="btn-method">Method</a>
   </nav>
 </header>
 
-<section id="signal" class="signal"></section>
+<section id="cover" class="view">
+  <div id="kpis" class="kpis"></div>
+  <div id="integrity" class="integrity"></div>
 
-<section id="method" class="panel method" hidden></section>
-<section id="live" class="panel live" hidden></section>
+  <section class="controls" id="controls">
+    <nav class="tabs" id="tabs"></nav>
+    <input id="f-q" type="search" placeholder="Search name, chain, category, slug…" spellcheck="false" aria-label="Search">
+    <select id="f-chain" aria-label="Chain"></select>
+    <select id="f-cat" aria-label="Category"></select>
+    <select id="f-sort" aria-label="Sort"></select>
+    <button id="f-reset" class="ghost" type="button">Reset</button>
+    <span id="count" class="count"></span>
+  </section>
 
-<section class="controls" id="controls">
-  <input id="f-q" type="search" placeholder="Search protocol, chain, category…" spellcheck="false" aria-label="Search">
-  <select id="f-chain" aria-label="Chain"></select>
-  <select id="f-cat" aria-label="Category family"></select>
-  <select id="f-tvl" aria-label="TVL band"></select>
-  <select id="f-age" aria-label="Age band"></select>
-  <button id="f-reset" class="ghost" type="button">Reset</button>
-  <span id="count" class="count"></span>
+  <div class="tblhead" id="thead"></div>
+  <main id="board"></main>
+  <p class="note" id="boardnote"></p>
 </section>
 
-<main id="board" tabindex="-1"></main>
+<section id="oddsview" class="view" hidden></section>
+<section id="method" class="panel" hidden></section>
 
 <aside id="detail" class="detail" hidden></aside>
 <div id="shade" class="shade" hidden></div>
 
-<footer class="foot" id="foot"></footer>
+<footer class="foot">
+  <span>Aether Radar v2 — aether-reg-2. Implied value is the model's own claim from the sealed snapshot, never a prediction that a token comes, and never advice.</span>
+</footer>
 
 <script src="data.js"></script>
 <script src="app.js"></script>

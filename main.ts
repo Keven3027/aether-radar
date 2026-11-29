@@ -15,8 +15,8 @@
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync, unlinkSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
@@ -26,7 +26,7 @@ const DASHBOARD_CAPS = { max_files: 400, max_bytes: 4_194_304 };
 const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 const SHOTS = [
   { name: '1-cover.png', hash: '#cover' },
-  { name: '2-detail.png', hash: '#detail=aave' },
+  { name: '2-detail.png', hash: '#detail=gate' },
   { name: '3-launch-odds.png', hash: '#odds' },
 ];
 
@@ -107,7 +107,7 @@ function renderShots(): string[] {
     try {
       unlinkSync(target);
     } catch { /* not there yet */ }
-    const url = `file://${join(outDash, 'index.html')}${shot.hash}`;
+    const url = `${pathToFileURL(resolve(join(outDash, 'index.html'))).href}${shot.hash}`;
     try {
       execFileSync(browser, [
         '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',

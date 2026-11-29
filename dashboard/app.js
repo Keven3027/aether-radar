@@ -1,8 +1,11 @@
-// Aether Radar's page. Reads window.RADAR (data.js, written by main.ts) and renders:
-//   the ranked board   — sortable columns, chain / category / TVL-band / age-band filters
-//   the detail drawer  — the model's per-term breakdown, peer comparables, the farm plan
-//   the methodology    — the fitted regression, its coefficients and both held-out fold reports
-//   the live strip     — protocols whose token already trades, kept apart from the ranked board
+// Aether Radar v2's page. Reads window.RADAR (data.js, written by main.ts) and renders:
+//   the cover view   — KPI strip (758 covered, lanes, R², median discount, watchlist hits) and the
+//                      integrity strip (each model term's PASS/DROP verdict from the held-out tests),
+//                      then the three-lane board with tabs, filters, search and sorting
+//   the detail drawer— term-contribution waterfall, the 80% interval, 8 nearest peers, the costed
+//                      farm verdict (net $/hour, breakeven, arithmetic shown), steps, caveat
+//   the odds view    — launch odds against age (SVG survival curve + per-row dots) with cohort sizes
+//   the method view  — the fitted regression, term verdicts with per-test deltas, fold reports
 // No network: everything shown lives in data.js. If data.js is one level up (grader layout),
 // a document.write fallback pulls it in before the page's load event.
 (function () {
@@ -27,61 +30,125 @@
     if (a >= 1e3) return '$' + (v / 1e3).toFixed(0) + 'K';
     return '$' + Math.round(v);
   }
-  function ageLabel(d) { return d === null || d === undefined ? 'unknown' : d >= 730 ? (d / 365).toFixed(1) + 'y' : d + 'd'; }
-  function growthCell(g) {
-    if (g === null || g === undefined || !Number.isFinite(g)) return '<span class="growth flat">—</span>';
-    const cls = g > 0.5 ? 'up' : g < -0.5 ? 'down' : 'flat';
-    const sign = g > 0 ? '+' : '';
-    const color = cls === 'up' ? 'var(--green)' : cls === 'down' ? 'var(--red)' : 'var(--dim)';
-    const w = Math.min(100, Math.round(Math.abs(g) / 25 * 100)) || 3;
-    return `<span class="growth ${cls}">${sign}${g.toFixed(1)}%</span><div class="gmicro"><i style="width:${w}%;background:${color}"></i></div>`;
+  function signed(v, digits) {
+    if (!Number.isFinite(v)) return '—';
+    return (v > 0 ? '+' : '') + v.toFixed(digits === undefined ? 1 : digits);
   }
+  function pct(v, digits) { return Number.isFinite(v) ? v.toFixed(digits === undefined ? 1 : digits) + '%' : '—'; }
+  function ageLabel(d) { return d === null || d === undefined ? 'unknown' : d >= 730 ? (d / 365).toFixed(1) + 'y' : Math.round(d) + 'd'; }
+  function usd(v) { return Number.isFinite(v) ? '$' + Math.round(v).toLocaleString('en-US') : '—'; }
 
   // ---------------------------------------------------------------- state
   const state = {
+    view: 'cover',        // cover | odds | method
+    tab: 'all',           // all | tokened | pre | excluded
     sort: { key: 'rank', dir: 1 },
     q: '',
     chain: '',
-    family: '',
-    tvlBand: '',
-    ageBand: '',
+    cat: '',
+    sortSel: 'rank',
     selected: null,
   };
 
-  // ---------------------------------------------------------------- filtering + sorting
-  function familyOf(row) { return row.model.family; }
+  const LANE_LABEL = { tokened: 'tokened', pre: 'pre-token', excluded: 'excluded' };
+
+  // ---------------------------------------------------------------- views / hash routing
+  function showView(name) {
+    state.view = name;
+    $('cover').hidden = name !== 'cover';
+    $('oddsview').hidden = name !== 'odds';
+    $('method').hidden = name !== 'method';
+    document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === '#' + (name === 'cover' ? 'cover' : name === 'odds' ? 'odds' : 'method')));
+    if (name === 'odds') renderOdds();
+    if (name === 'method') renderMethod();
+  }
+
+  function applyHash() {
+    const h = window.location.hash.replace(/^#/, '');
+    if (!h) { showView('cover'); return null; }
+    const [k, v] = h.split('=');
+    if (k === 'detail' && v && D().rows.some((r) => r.slug === v)) {
+      showView('cover');
+      openDetail(v);
+      return v;
+    }
+    if (k === 'odds') showView('odds');
+    else if (k === 'method') showView('method');
+    else showView('cover');
+    return null;
+  }
+
+  window.addEventListener('hashchange', () => { const s = applyHash(); if (!s && state.selected) closeDetail(); });
+
+  // ---------------------------------------------------------------- KPI + integrity strips
+  function renderKpis() {
+    const d = D();
+    const walk = d.model.validations.find((v) => v.name.startsWith('walk-forward'));
+    const best = d.model.validations.filter((v) => !v.name.startsWith('walk-forward'));
+    const r2 = best.length ? Math.max(...best.map((v) => v.r2_log)) : d.model.in_sample.r2_log;
+    const hits = d.rows.filter((r) => r.on_watchlist && r.lane === 'pre').length;
+    $('kpis').innerHTML = [
+      { lab: 'protocols covered', big: String(d.rows.length), note: 'every snapshot protocol, none dropped', gold: true },
+      { lab: 'lanes', big: `${d.lanes.tokened} / ${d.lanes.pre} / ${d.lanes.excluded}`, note: 'tokened · pre-token · excluded with reason' },
+      { lab: 'held-out log R²', big: r2.toFixed(3), note: `best 80/20 split · walk-forward ${walk ? walk.r2_log.toFixed(3) : '—'} · ${d.model.n_peers} peers` },
+      { lab: 'median discount', big: pct(d.med_discount_pct), note: 'tokened lane: market vs model fit' },
+      { lab: 'median launch odds', big: pct(d.median_odds_pct, 0), note: 'pre-token lane, same-category cohorts' },
+      { lab: 'watchlist', big: `${d.watchlist_hits}/${d.watchlist_size}`, note: `${hits} pre-token watchlist rows on the board`, gold: true },
+    ].map((k) => `<div class="kpi${k.gold ? ' gold' : ''}"><div class="lab">${esc(k.lab)}</div><div class="big">${esc(k.big)}</div><div class="note">${esc(k.note)}</div></div>`).join('');
+    $('asof').textContent = `snapshot ${d.as_of} · ${d.model_version}`;
+  }
+
+  function renderIntegrity() {
+    const m = D().model;
+    const badges = m.verdicts.map((v) =>
+      `<span class="badge ${v.verdict === 'PASS' ? 'pass' : 'drop'}" title="${esc(v.note)}">${esc(v.label)} ${v.verdict === 'PASS' ? '✓ PASS' : '✗ DROP'}<i>${esc(v.note)}</i></span>`
+    ).join('');
+    const folds = m.validations.map((v) =>
+      `<span class="fold"><b>${esc(v.name)}</b> train ${v.n_train} / test ${v.n_test} · RMSE ${v.rmse_log.toFixed(3)} · R² ${v.r2_log.toFixed(3)} · median APE ${v.median_ape_pct}%</span>`
+    ).join('');
+    $('integrity').innerHTML =
+      `<div class="int-lab">every term earns its seat on 3 held-out tests — in-sample fit never votes:</div>` +
+      `<div class="badges">${badges}</div>` +
+      `<div class="folds">${folds}</div>`;
+  }
+
+  // ---------------------------------------------------------------- board
+  const COLUMNS = [
+    { key: 'rank', label: '#' },
+    { key: 'name', label: 'Protocol' },
+    { key: 'lane', label: 'Lane' },
+    { key: 'chains', label: 'Chains' },
+    { key: 'tvl', label: 'TVL' },
+    { key: 'change', label: '7d' },
+    { key: 'age', label: 'Age' },
+    { key: 'implied', label: 'Implied value' },
+    { key: 'multiple', label: '÷TVL' },
+    { key: 'edge', label: 'Edge / odds' },
+  ];
+
+  function edgeCell(r) {
+    if (r.lane === 'tokened') return `<span class="disc${r.discount_pct < 0 ? ' neg' : ' pos'}">${signed(r.discount_pct)}%</span>`;
+    if (r.lane === 'pre' && r.odds) return `<span class="odds">${pct(r.odds.odds_pct, 0)}<i>${r.odds.cohort_n} peers${r.odds.pooled ? ' · pooled' : ''}</i></span>`;
+    return `<span class="why" title="${esc(r.exclude_reason || '')}">${esc((r.exclude_reason || '').replace(/^excluded: /, '').slice(0, 46))}</span>`;
+  }
 
   function visibleRows() {
     const q = state.q.trim().toLowerCase();
     let rows = D().rows.filter((r) => {
+      if (state.tab !== 'all' && r.lane !== state.tab) return false;
       if (state.chain && !r.chains.includes(state.chain)) return false;
-      if (state.family && familyOf(r) !== state.family) return false;
-      if (state.tvlBand) {
-        const f = D().floor_usd;
-        if (state.tvlBand === 'floor' && r.tvl_usd < f) return false;
-        if (state.tvlBand === 'mid' && (r.tvl_usd < 1e7 || r.tvl_usd >= f)) return false;
-        if (state.tvlBand === 'small' && r.tvl_usd >= 1e7) return false;
-      }
-      if (state.ageBand) {
-        const a = r.age_days;
-        const hit =
-          state.ageBand === 'young' ? a !== null && a < 180 :
-          state.ageBand === 'y1' ? a !== null && a >= 180 && a < 365 :
-          state.ageBand === 'y2' ? a !== null && a >= 365 && a < 730 :
-          state.ageBand === 'old' ? a !== null && a >= 730 :
-          a === null;
-        if (!hit) return false;
-      }
+      if (state.cat && (r.category || '') !== state.cat) return false;
       if (q) {
         const hay = (r.name + ' ' + r.slug + ' ' + (r.category || '') + ' ' + r.chains.join(' ')).toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-    const { key, dir } = state.sort;
-    const mul = dir === 1 ? 1 : -1;
+    const key = state.sort.key;
+    const mul = state.sort.dir === 1 ? 1 : -1;
     const val = (r) =>
       key === 'name' ? r.name.toLowerCase() :
+      key === 'lane' ? r.lane :
       key === 'category' ? (r.category || '').toLowerCase() :
       key === 'chains' ? (r.chains[0] || '') :
       key === 'age' ? (r.age_days ?? -1) :
@@ -89,6 +156,7 @@
       key === 'tvl' ? r.tvl_usd :
       key === 'multiple' ? r.multiple :
       key === 'implied' ? r.implied_value_usd :
+      key === 'edge' ? (r.lane === 'tokened' ? (r.discount_pct ?? -1e9) : r.lane === 'pre' && r.odds ? r.odds.odds_pct : -2e9) :
       r.rank;
     rows.sort((a, b) => {
       const va = val(a), vb = val(b);
@@ -99,24 +167,9 @@
     return rows;
   }
 
-  // ---------------------------------------------------------------- board
-  const COLUMNS = [
-    { key: 'rank', label: '#', cls: '' },
-    { key: 'name', label: 'Protocol', cls: '' },
-    { key: 'chains', label: 'Chains', cls: '' },
-    { key: 'category', label: 'Family', cls: '' },
-    { key: 'tvl', label: 'TVL', cls: '' },
-    { key: 'change', label: '7d', cls: '' },
-    { key: 'age', label: 'Age', cls: '' },
-    { key: 'implied', label: 'Implied value', cls: '' },
-    { key: 'multiple', label: '÷ TVL', cls: '' },
-  ];
-
-  function maxTvl() { return Math.max(...D().rows.map((r) => r.tvl_usd), 1); }
-
   function renderBoard() {
     const rows = visibleRows();
-    const max = maxTvl();
+    const maxTvl = Math.max(...D().rows.map((r) => r.tvl_usd), 1);
     const head = COLUMNS.map((c) => {
       const sorted = state.sort.key === c.key;
       const arrow = sorted ? `<span class="arr">${state.sort.dir === 1 ? '▲' : '▼'}</span>` : '';
@@ -124,80 +177,129 @@
     }).join('');
     const body = rows.map((r) => {
       const ageCls = r.age_days !== null && r.age_days < 180 ? ' young' : '';
-      const multCls = r.multiple >= 0.3 ? ' hot' : '';
       const chips = r.chains.slice(0, 2).map((c) => `<span class="chip">${esc(c)}</span>`).join('')
         + (r.chains.length > 2 ? `<span class="chip more">+${r.chains.length - 2}</span>` : '');
       const badge = r.on_watchlist ? '<span class="wbadge">watchlist</span>' : '';
-      const barW = Math.max(2, Math.round((Math.log10(r.tvl_usd + 1) / Math.log10(max + 1)) * 100));
-      return `<tr data-slug="${esc(r.slug)}" class="${state.selected === r.slug ? 'sel' : ''}">
+      const flagCls = r.flags.includes('custodial') ? ' cust' : r.flags.includes('wrapper') ? ' wrap' : '';
+      const barW = Math.max(2, Math.round((Math.log10(r.tvl_usd + 1) / Math.log10(maxTvl + 1)) * 100));
+      const excluded = r.lane === 'excluded';
+      return `<tr data-slug="${esc(r.slug)}" class="${[state.selected === r.slug ? 'sel' : '', excluded ? 'excl' : '', flagCls].join(' ').trim()}">
         <td class="rank">${r.rank}</td>
         <td class="proto"><div class="nm">${esc(r.name)}${badge}</div><div class="cat">${esc(r.category || 'uncategorized')}</div></td>
+        <td><span class="lanepill ${r.lane}">${LANE_LABEL[r.lane]}</span></td>
         <td><div class="chips">${chips}</div></td>
-        <td><span class="chip">${esc(familyOf(r))}</span></td>
         <td class="tvlcell"><span class="num">${money(r.tvl_usd)}</span><div class="tvlbar"><i style="width:${barW}%"></i></div></td>
         <td>${growthCell(r.change_7d)}</td>
         <td class="agecell${ageCls}">${ageLabel(r.age_days)}</td>
         <td class="val">${money(r.implied_value_usd)}</td>
-        <td class="num"><span class="mult${multCls}">${r.multiple.toFixed(2)}×</span></td>
+        <td class="num"><span class="mult${r.multiple >= 0.3 ? ' hot' : ''}">${r.multiple.toFixed(2)}×</span></td>
+        <td class="edgecell">${edgeCell(r)}</td>
       </tr>`;
     }).join('');
-    $('board').innerHTML = `<table class="board"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
-    $('count').textContent = `${rows.length} of ${D().rows.length} protocols · sorted by ${COLUMNS.find((c) => c.key === state.sort.key).label}${state.sort.dir === 1 ? ' ↑' : ' ↓'}`;
-    document.querySelectorAll('#board thead th').forEach((th) => {
+    $('thead').innerHTML = `<table class="board head"><thead><tr>${head}</tr></thead></table>`;
+    $('board').innerHTML = `<table class="board"><tbody>${body}</tbody></table>`;
+    const sortLabel = COLUMNS.find((c) => c.key === state.sort.key).label;
+    $('count').textContent = `${rows.length} of ${D().rows.length} · sorted by ${sortLabel}${state.sort.dir === 1 ? ' ↑' : ' ↓'}`;
+    document.querySelectorAll('#thead th').forEach((th) => {
       th.addEventListener('click', () => {
         const key = th.dataset.key;
         if (state.sort.key === key) state.sort.dir = -state.sort.dir;
-        else state.sort = { key, dir: key === 'name' || key === 'category' || key === 'chains' ? 1 : key === 'rank' ? 1 : -1 };
+        else state.sort = { key, dir: ['rank', 'name', 'lane', 'chains'].includes(key) ? 1 : -1 };
         renderBoard();
       });
     });
     document.querySelectorAll('#board tbody tr').forEach((tr) => {
-      tr.addEventListener('click', () => openDetail(tr.dataset.slug));
+      tr.addEventListener('click', () => {
+        window.location.hash = 'detail=' + tr.dataset.slug;
+      });
     });
   }
 
-  // ---------------------------------------------------------------- signal strip
-  function medianOf(xs) {
-    const s = [...xs].sort((a, b) => a - b);
-    return s[Math.floor(s.length / 2)];
+  function renderTabs() {
+    const d = D();
+    const counts = {
+      all: d.rows.length,
+      tokened: d.lanes.tokened,
+      pre: d.lanes.pre,
+      excluded: d.lanes.excluded,
+    };
+    const tabs = [
+      { key: 'all', label: 'All protocols' },
+      { key: 'tokened', label: 'Tokened' },
+      { key: 'pre', label: 'Pre-token' },
+      { key: 'excluded', label: 'Excluded' },
+    ];
+    $('tabs').innerHTML = tabs.map((t) =>
+      `<button type="button" data-tab="${t.key}" class="${state.tab === t.key ? 'on' : ''}">${esc(t.label)} <b>${counts[t.key]}</b></button>`
+    ).join('');
+    $('tabs').querySelectorAll('button').forEach((b) => {
+      b.addEventListener('click', () => { state.tab = b.dataset.tab; renderTabs(); renderBoard(); });
+    });
   }
 
-  function renderSignal() {
-    const d = D();
-    const rows = d.rows;
-    const vals = rows.map((r) => r.implied_value_usd);
-    const med = medianOf(vals);
-    const ratio = Math.round(vals[0] / Math.max(vals[vals.length - 1], 1));
-    const bars = vals.slice(0, 14).map((v, i) => {
-      const h = Math.max(12, Math.round(Math.sqrt(v / vals[0]) * 100));
-      return `<i class="${i % 5 === 3 ? 't2' : i % 7 === 5 ? 't3' : ''}" style="height:${h}%"></i>`;
-    }).join('');
-    const famCounts = {};
-    for (const r of rows) famCounts[r.model.family] = (famCounts[r.model.family] || 0) + 1;
-    const famTop = Object.entries(famCounts).sort((a, b) => b[1] - a[1]).slice(0, 5);
-    const legend = famTop.map(([f, n], i) =>
-      `<span><i class="dot" style="background:${['var(--amber)', 'var(--teal)', '#7b8fd0', 'var(--green)', '#c58be0'][i]}"></i>${esc(f)} <b>${n}</b></span>`
-    ).join('');
-    const folds = d.model.folds;
-    const meanMed = ((folds[0].median_ape_pct + folds[1].median_ape_pct) / 2).toFixed(0);
-    $('signal').innerHTML = `
-      <div class="sigcard"><div class="lab">rank 1 · implied value</div><div class="big">${money(vals[0])}</div><div class="note">${esc(rows[0].name)} · ${rows[0].multiple.toFixed(2)}× TVL</div></div>
-      <div class="sigcard"><div class="lab">median implied value</div><div class="big">${money(med)}</div><div class="note">across ${rows.length} ranked protocols</div></div>
-      <div class="sigcard"><div class="lab">value spread</div><div class="big">${ratio}×</div><div class="note">rank 1 ÷ last · strictly model-driven</div></div>
-      <div class="sigcard"><div class="lab">held-out · median error</div><div class="big">${meanMed}%</div><div class="note">2 folds · log R² ${folds[0].r2_log} / ${folds[1].r2_log}</div></div>
-      <div class="sigcard"><div class="lab">implied value profile · top 14</div><div class="sigbars">${bars}</div></div>
-      <div class="sigcard legend"><div class="lab">families on the board</div><div class="legend-row">${legend}</div></div>
-    `;
+  function growthCell(g) {
+    if (g === null || g === undefined || !Number.isFinite(g)) return '<span class="growth flat">—</span>';
+    const cls = g > 0.5 ? 'up' : g < -0.5 ? 'down' : 'flat';
+    const sign = g > 0 ? '+' : '';
+    const color = cls === 'up' ? 'var(--green)' : cls === 'down' ? 'var(--red)' : 'var(--dim)';
+    const w = Math.min(100, Math.round(Math.abs(g) / 25 * 100)) || 3;
+    return `<span class="growth ${cls}">${sign}${g.toFixed(1)}%</span><div class="gmicro"><i style="width:${w}%;background:${color}"></i></div>`;
   }
 
   // ---------------------------------------------------------------- detail drawer
+  function waterfall(r) {
+    const b = r.breakdown;
+    const parts = [
+      { label: 'intercept', v: b.intercept, base: true },
+      ...b.terms.map((t) => ({ label: t.label, v: t.contribution })),
+    ];
+    if (b.fe_label !== null) parts.push({ label: 'category: ' + (b.fe_label === '__base__' ? 'baseline' : b.fe_label), v: b.fe_contribution });
+    const all = parts.map((p) => p.v);
+    const lo = Math.min(...all, 0);
+    const hi = Math.max(...all, 0);
+    const span = Math.max(hi - lo, 0.001);
+    const zero = (hi - 0) / span * 100;
+    const rowsHtml = parts.map((p) => {
+      const neg = p.v < 0;
+      const barLeft = neg ? (hi - p.v) / span * 100 : (hi - Math.max(p.v, 0)) / span * 100;
+      const barW = Math.abs(p.v) / span * 100;
+      const color = p.base ? 'var(--dim)' : neg ? 'var(--red)' : 'var(--teal)';
+      return `<div class="wfrow"><span class="wflab">${esc(p.label)}</span><span class="wfval">${p.v >= 0 ? '+' : ''}${p.v.toFixed(2)}</span><div class="wfbar"><i style="margin-left:${Math.min(barLeft, 100 - barW).toFixed(1)}%;width:${Math.max(barW, 1).toFixed(1)}%;background:${color}"></i><u style="left:${zero.toFixed(1)}%"></u></div></div>`;
+    }).join('');
+    return `<div class="wf">${rowsHtml}
+      <div class="wftotal">Σ fitted log mcap <b>${b.fitted_log.toFixed(2)}</b> → ${money(r.implied_value_usd)}
+      <span class="wfint">80% interval ${money(r.lo_usd)} – ${money(r.hi_usd)}</span></div></div>`;
+  }
+
+  function verdictBlock(r) {
+    const v = r.verdict;
+    if (!v || (v.tier === 'off' && v.net_per_hour === null)) {
+      return `<p class="dsub">${esc(r.exclude_reason || 'no costed verdict: this row is outside the farmable lanes.')}</p>`;
+    }
+    const tierCls = { watchlist: 'w', upside: 'u', liquid: 'l', standard: 's' }[v.tier] || 's';
+    const nph = v.net_per_hour;
+    return `<div class="verdict ${tierCls}">
+      <div class="vhead"><span class="tier">${esc(v.tier)}</span>
+        <span class="nph ${nph !== null && nph >= 0 ? 'pos' : 'neg'}">${nph === null ? 'no net estimate' : (nph >= 0 ? '+' : '') + '$' + nph.toFixed(2) + '/h net'}</span></div>
+      <div class="vgrid">
+        <span>capital <b>${usd(v.capital_usd)}</b></span><span>hold <b>${v.hold_days}d</b></span>
+        <span>active time <b>${Number.isFinite(v.active_hours) ? v.active_hours.toFixed(1) + 'h' : '—'}</b></span>
+        <span>gas <b>${usd(v.gas_usd)}</b></span>
+        <span>fees <b>${usd(v.fee_usd)}</b></span><span>opportunity <b>${usd(v.opportunity_usd)}</b></span>
+        ${v.reward_if_launch_usd !== null ? `<span>reward if launch <b>${usd(v.reward_if_launch_usd)}</b></span>` : ''}
+        ${v.expected_reward_usd !== null ? `<span>odds-weighted <b>${usd(v.expected_reward_usd)}</b></span>` : ''}
+        ${v.breakeven_implied_usd !== null ? `<span>breakeven implied value <b>${usd(v.breakeven_implied_usd)}</b></span>` : ''}
+      </div>
+      <div class="vformula">${esc(v.formula)}</div>
+    </div>`;
+  }
+
   function openDetail(slug) {
     state.selected = slug;
     const r = D().rows.find((x) => x.slug === slug);
     if (!r) return;
-    const m = r.model;
-    const comps = r.comps.map((c) =>
-      `<tr><td>${esc(c.name)}</td><td>${money(c.tvl_usd)}</td><td>${money(c.mcap_usd)}</td><td>${c.multiple.toFixed(2)}×</td><td>${ageLabel(c.age_days)}</td></tr>`
+    const peers = r.peers.map((c) =>
+      `<tr><td>${esc(c.name)}</td><td>${esc(c.category || '—')}</td><td>${money(c.tvl_usd)}</td><td>${money(c.mcap_usd)}</td><td>${c.multiple.toFixed(2)}×</td><td>${ageLabel(c.age_days)}</td></tr>`
     ).join('');
     const steps = r.farm_steps.map((s) => {
       const at = s.lastIndexOf(' Cost: ');
@@ -206,42 +308,34 @@
       const meta = tail.replace(/^Cost:\s*/, '').replace(/\.\s*Time:\s*/, ' · ');
       return `<li>${esc(body)}<span class="meta">${esc(meta)}</span></li>`;
     }).join('');
-    const contrib = m.contributions;
-    const mult = m.no_token_multiplier;
+    const flags = r.flags.map((f) => `<span class="flag">${esc(f)}</span>`).join('');
     $('detail').innerHTML = `
       <button class="close" id="d-close" type="button">Close ✕</button>
       <h2>${esc(r.name)}${r.on_watchlist ? '<span class="wbadge">watchlist</span>' : ''}</h2>
-      <p class="dsub">#${r.rank} on the board · ${esc(r.category || 'uncategorized')} · ${esc(r.chains.join(', ')) || 'no chain recorded'}${r.listed_at ? ` · tracked since ${esc(r.listed_at)}` : ' · tracking date unknown'}</p>
+      <p class="dsub">#${r.rank} overall · <span class="lanepill ${r.lane}">${LANE_LABEL[r.lane]}</span> · ${esc(r.category || 'uncategorized')} · ${esc(r.chains.join(', ')) || 'no chain recorded'}${r.listed_at ? ` · tracked since ${esc(r.listed_at)} (${ageLabel(r.age_days)})` : ' · tracking date unknown'}${flags ? '<br>' + flags : ''}</p>
       <div class="dstats">
         <div class="dstat"><b>${money(r.tvl_usd)}</b><span>TVL</span></div>
-        <div class="dstat teal"><b>${r.change_7d === null ? '—' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '%'}</b><span>7d TVL</span></div>
-        <div class="dstat"><b>${ageLabel(r.age_days)}</b><span>no-token age</span></div>
+        <div class="dstat teal"><b>${r.change_7d === null ? '—' : signed(r.change_7d) + '%'}</b><span>7d TVL</span></div>
         <div class="dstat"><b>${money(r.implied_value_usd)}</b><span>implied value</span></div>
+        <div class="dstat"><b>${r.lane === 'tokened' ? money(r.mcap_usd) : r.odds ? pct(r.odds.odds_pct, 0) : '—'}</b><span>${r.lane === 'tokened' ? 'real mcap · ' + signed(r.discount_pct) + '%' : r.odds ? 'launch odds · ' + r.odds.cohort_n + ' peers' : 'no odds'}</span></div>
       </div>
-      <h3>Model breakdown — ${esc(D().model.version_label)}</h3>
-      <table class="mtable">
-        <tr><td>family</td><td>${esc(m.family)}</td></tr>
-        <tr><td>log(TVL) term</td><td>${m.ln_tvl.toFixed(2)} × ${D().model.coefficients.ln_tvl} = ${contrib.tvl.toFixed(2)} log-$</td></tr>
-        <tr><td>growth term</td><td>${(m.growth_frac * 100).toFixed(1)}% → ${contrib.growth.toFixed(2)} log-$</td></tr>
-        <tr><td>age term</td><td>${m.ln_age.toFixed(2)} → ${contrib.age.toFixed(2)} log-$</td></tr>
-        <tr><td>family effect</td><td>${contrib.family >= 0 ? '+' : ''}${contrib.family.toFixed(2)} log-$</td></tr>
-        <tr><td>fitted log mcap</td><td>${m.fitted_log_mcap.toFixed(2)} → ${money(Math.exp(m.fitted_log_mcap))}</td></tr>
-        <tr><td>no-token age multiplier</td><td>× ${mult.toFixed(2)}</td></tr>
-        <tr><td><b>implied_value_usd</b></td><td><b>${money(r.implied_value_usd)} (${r.implied_value_usd.toLocaleString('en-US')})</b></td></tr>
-      </table>
-      <h3>Peer comparables — same family, token already trading</h3>
+      <h3>Term contribution — ${esc(D().model.version_label)}</h3>
+      ${waterfall(r)}
+      <h3>8 nearest peers — tokened, closest log-TVL, same category preferred</h3>
       <table class="comps">
-        <thead><tr><th>protocol</th><th>TVL</th><th>real mcap</th><th>mcap÷TVL</th><th>age</th></tr></thead>
-        <tbody>${comps}</tbody>
+        <thead><tr><th>peer</th><th>category</th><th>TVL</th><th>mcap</th><th>mcap÷TVL</th><th>age</th></tr></thead>
+        <tbody>${peers}</tbody>
       </table>
-      <p class="dsub" style="margin-top:6px">Median peer multiple across all ${D().model.peer_count} peers: ${D().model.peer_multiple_median.toFixed(2)}× TVL. This protocol's implied multiple: ${r.multiple.toFixed(2)}×.</p>
-      <h3>Farm plan — ${steps ? r.farm_steps.length : 0} steps</h3>
+      <h3>Costed farm verdict</h3>
+      ${verdictBlock(r)}
+      <h3>Farm plan — ${r.farm_steps.length} steps</h3>
       <ol class="steps">${steps}</ol>
+      <p class="caveat">⚠ ${esc(r.caveat)}</p>
     `;
     $('detail').hidden = false;
     $('shade').hidden = false;
-    $('d-close').addEventListener('click', closeDetail);
-    $('shade').addEventListener('click', closeDetail);
+    $('d-close').addEventListener('click', () => { window.location.hash = state.view === 'cover' ? 'cover' : 'cover'; });
+    $('shade').addEventListener('click', () => { window.location.hash = 'cover'; });
     renderBoard();
   }
 
@@ -252,152 +346,172 @@
     renderBoard();
   }
 
-  // ---------------------------------------------------------------- methodology panel
+  // ---------------------------------------------------------------- odds view
+  function renderOdds() {
+    const d = D();
+    const pre = d.rows.filter((r) => r.lane === 'pre' && r.odds);
+    const g = d.odds_tables.global;
+    const maxAge = Math.max(...pre.map((r) => Math.log10(1 + (r.age_days ?? d.model.imputed_age_days))), 1);
+    const W = 760, H = 300, padL = 44, padB = 26, padT = 12;
+    const x = (age) => padL + (Math.log10(1 + age) / maxAge) * (W - padL - 12);
+    const y = (p) => padT + (1 - p / 100) * (H - padT - padB);
+    const dots = pre.map((r) => {
+      const age = r.age_days ?? d.model.imputed_age_days;
+      const cx = x(age), cy = y(r.odds.odds_pct);
+      return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.odds.pooled ? 2.5 : 3.5}" fill="${r.on_watchlist ? 'var(--amber)' : r.odds.pooled ? '#5c6c96' : 'var(--teal)'}" fill-opacity="0.55"><title>${esc(r.name)} · ${ageLabel(age)} · ${pct(r.odds.odds_pct, 1)} · cohort ${r.odds.cohort_n}</title></circle>`;
+    }).join('');
+    // survival curve: fraction of all tokened peers older than each band edge
+    const edges = [0, 90, 180, 365, 730, 1500, 3000];
+    const tokAges = d.rows.filter((r) => r.lane === 'tokened' && r.age_days !== null).map((r) => r.age_days);
+    const curve = edges.map((e) => {
+      const ahead = tokAges.filter((a) => a > e).length / Math.max(tokAges.length, 1);
+      return { e, p: ahead * 100 };
+    });
+    const path = curve.map((p, i) => (i ? 'L' : 'M') + x(p.e).toFixed(1) + ' ' + y(p.p).toFixed(1)).join(' ');
+    const grid = [0, 25, 50, 75, 100].map((p) =>
+      `<line x1="${padL}" y1="${y(p)}" x2="${W - 12}" y2="${y(p)}" stroke="var(--line-soft)"/><text x="${padL - 6}" y="${y(p) + 3}" text-anchor="end" font-size="9" fill="var(--dim)">${p}%</text>`
+    ).join('');
+    const xticks = edges.map((e) =>
+      `<text x="${x(e)}" y="${H - 8}" text-anchor="middle" font-size="9" fill="var(--dim)">${e >= 365 ? (e / 365) + 'y' : e + 'd'}</text>`
+    ).join('');
+    const bandRows = g.rows.map((b) =>
+      `<tr><td>${esc(b.band)}</td><td>${b.n}</td><td>${b.n_tokened}</td><td>${pct(b.share, 1)}</td></tr>`
+    ).join('');
+    const cats = d.odds_tables.by_category.slice(0, 8).map((t) => {
+      const rows = t.rows.map((b) =>
+        `<tr><td>${esc(b.band)}</td><td>${b.n}</td><td>${b.n_tokened}</td><td>${pct(b.share, 0)}</td></tr>`
+      ).join('');
+      return `<div class="odds-cat"><h4>${esc(t.scope)}</h4><table><thead><tr><th>age band</th><th>n</th><th>tokened</th><th>share</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    }).join('');
+    const young = pre.filter((r) => (r.age_days ?? 1e9) < 180).length;
+    const topWatch = pre
+      .filter((r) => r.on_watchlist && r.odds && r.implied_value_usd !== null)
+      .sort((a, b) => b.odds.odds_pct - a.odds.odds_pct)
+      .slice(0, 8);
+    const watchRows = topWatch.map((r) =>
+      `<tr><td>${esc(r.name)}</td><td>${ageLabel(r.age_days)}</td><td><b>${pct(r.odds.odds_pct, 0)}</b></td><td>n=${r.odds.cohort_n}${r.odds.pooled ? ' · pooled' : ''}</td><td>${money(r.implied_value_usd)}</td><td>${esc(r.category)}</td></tr>`
+    ).join('');
+    $('oddsview').innerHTML = `
+      <div class="odds-grid">
+        <div class="odds-main panel">
+          <h3>Launch odds against age — pre-token lane (${pre.length} rows)</h3>
+          <p class="dsub">Each dot is a pre-token protocol: x = age (log), y = the share of its category's token launches still ahead of it — a survival function, so it falls with age by construction. Gold dots are watchlist rows; grey dots blend global data (thin category). The line is the same survival curve for all ${tokAges.length} tokened peers.</p>
+          <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="launch odds vs age scatter">
+            ${grid}${xticks}
+            <path d="${path}" fill="none" stroke="var(--amber)" stroke-width="1.5" stroke-dasharray="4 3"/>
+            ${dots}
+          </svg>
+          <p class="dsub">${young} of ${pre.length} rows are under 180 days old — their odds are near-certain by construction, not a launch promise.</p>
+          <h3>Watchlist, highest odds first</h3>
+          <table class="comps"><thead><tr><th>protocol</th><th>age</th><th>odds</th><th>cohort</th><th>implied value</th><th>category</th></tr></thead><tbody>${watchRows || '<tr><td colspan="6">no watchlist rows with odds</td></tr>'}</tbody></table>
+        </div>
+        <div class="odds-side">
+          <div class="panel">
+            <h3>All categories — age cohorts</h3>
+            <table class="comps"><thead><tr><th>band</th><th>protocols</th><th>tokened</th><th>share tokened</th></tr></thead><tbody>${bandRows}</tbody></table>
+            <p class="dsub">share = tokened ÷ protocols in the band: how often age so far has ended in a launch.</p>
+          </div>
+          <div class="panel"><h3>By category (≥8 tokened peers)</h3><div class="odds-cats">${cats}</div></div>
+        </div>
+      </div>`;
+  }
+
+  // ---------------------------------------------------------------- method view
   function renderMethod() {
     const m = D().model;
-    const coefs = m.coefficients;
-    const fams = Object.entries(coefs.families).map(([f, v]) => `<span class="coef">${esc(f)} ${v >= 0 ? '+' : ''}${v}</span>`).join('');
-    const folds = m.folds.map((f) => `
-      <div class="fold">
-        <b>fold ${esc(f.fold)}</b> — train ${f.train_n}, held out ${f.test_n}<br>
-        <span class="big">${f.median_ape_pct}%</span> median abs. error<br>
-        held-out log R² <b>${f.r2_log}</b> · raw MAPE ${Math.round(f.mape_pct)}%*
+    const verdicts = m.verdicts.map((v) => `
+      <div class="verdict-row ${v.verdict === 'PASS' ? 'pass' : 'drop'}">
+        <b>${esc(v.label)}</b> <span class="badge ${v.verdict === 'PASS' ? 'pass' : 'drop'}">${v.verdict}</span>
+        ${v.deltas.map((dd) => `<span class="delta">${esc(dd.test.replace(' (seed ', ' s').replace(')', ''))}: ${dd.rmse_base.toFixed(3)}→${dd.rmse_with.toFixed(3)} (${dd.delta >= 0 ? '+' : ''}${dd.delta.toFixed(3)})</span>`).join('')}
+        <span class="note">${esc(v.note)}</span>
       </div>`).join('');
+    const folds = m.validations.map((v) => `
+      <div class="fold"><b>${esc(v.name)}</b><br>train ${v.n_train} / test ${v.n_test}<br>
+      <span class="big">${v.r2_log.toFixed(3)}</span> held-out log R²<br>
+      RMSE ${v.rmse_log.toFixed(3)} log-$/unit · median APE ${v.median_ape_pct}%</div>`).join('');
+    const coefs = m.coefficients;
+    const cats = Object.entries(coefs.categories).map(([c, v]) => `<span class="coef">${esc(c)} ${v >= 0 ? '+' : ''}${v}</span>`).join('');
     $('method').innerHTML = `
-      <h2>Methodology — how implied value is computed</h2>
+      <h2>Methodology — ${esc(m.version_label)}</h2>
       <div class="method-grid">
         <div>
-          <p>Every figure comes from the sealed snapshot (${esc(D().as_of)}), never a hand-written list. The ${m.peer_count} protocols whose token already trades are the regression's peers; every protocol that records no token is scored by the model they fit.</p>
+          <p>Every figure comes from the sealed snapshot (${esc(D().as_of)}), never a hand-written list. The board covers all ${D().rows.length} snapshot protocols in three lanes: <b>${D().lanes.tokened} tokened</b> (the model fits their value against the real market cap), <b>${D().lanes.pre} pre-token</b> (implied value plus launch odds from same-category age cohorts) and <b>${D().lanes.excluded} excluded</b> (below the floor with no token — kept on the page, dimmed, each with a reason).</p>
           <div class="formula">${esc(m.formula)}</div>
-          <p>The fit is ridge least squares on log market cap (normal equations, Gaussian elimination, Node standard library only), made robust by four rounds of Tukey IRLS reweighting so sentiment-priced tokens cannot drag the line. λ = ${m.ridge_lambda} on all non-intercept terms. <b>Validated twice:</b> the peer set is split evenly by slug; each half fits, the other half scores.</p>
-          <p style="font-size:11px">Finally a <b>no-token age multiplier</b> (× ${m.age_multiplier.min} at listing to × ${m.age_multiplier.max} at ${m.age_multiplier.saturation_days} days) rewards protocols that have run longest without issuing a token. Values are clamped to whole dollars and rank order follows them strictly.</p>
+          <p>Ridge least squares on log market cap (λ=${m.lambda} on non-intercept terms), fitted <b>only</b> on the ${m.n_peers} tokened protocols. Categories with fewer than 6 tokened peers pool into the baseline; effects above ride on ${m.fe_categories.length} categories. Ages DefiLlama does not report are imputed at the tokened-lane median (${m.imputed_age_days}d) and flagged.</p>
+          <p>Forward stepwise selection: each candidate term is added only if it lowers mean held-out log-RMSE on three tests (two 80/20 splits with fixed seeds ${esc(m.version === 'aether-reg-2' ? '20260101 / 20260202' : '')} and one walk-forward by listed_at) and wins at least 2 of 3. The interval is the 80% band from pooled held-out residual deciles (${m.interval.q10} to ${m.interval.q90} log-units, σ=${m.interval.sigma}).</p>
         </div>
         <div>
+          <h3>Term verdicts</h3>
+          ${verdicts}
+          <h3>Held-out reports</h3>
           <div class="foldgrid">${folds}</div>
-          <p style="font-size:11px">* Raw MAPE is dominated by two or three extreme tokens; the median absolute error is the honest headline. Market caps are noisy — the board claims a ranking, not a price.</p>
+          <p style="font-size:11px">In-sample: log R² ${m.in_sample.r2_log.toFixed(3)}, RMSE ${m.in_sample.rmse_log.toFixed(3)}. Median APE near 85% is honest for this data: market caps are noisy, and the board claims a ranking with an interval, not a price.</p>
         </div>
         <div>
-          <p style="font-size:11.5px">Fitted coefficients (log-$ units):</p>
+          <h3>Fitted coefficients (log-$ units)</h3>
           <div class="coeflist">
             <span class="coef">intercept ${coefs.intercept}</span>
-            <span class="coef">log(TVL) ${coefs.ln_tvl}</span>
-            <span class="coef">growth ${coefs.growth}</span>
-            <span class="coef">log(1+age) ${coefs.ln_age}</span>
-            ${fams}
+            ${Object.entries(coefs.terms).map(([t, v]) => `<span class="coef">${esc(t)} ${v}</span>`).join('')}
+            ${cats}
           </div>
+          <h3>Reading the board</h3>
+          <p style="font-size:11.5px">The implied value is what the model says a tokened protocol with this TVL, growth, age and category is worth — for a pre-token row it is a counterfactual, never a prediction that a token comes. Launch odds are the fraction of the category's launches still ahead of the row's age; cohort sizes ship beside every figure. Excluded rows carry the reason they are excluded. Nothing here is financial advice.</p>
         </div>
-      </div>
-    `;
+      </div>`;
   }
 
-  // ---------------------------------------------------------------- live strip + chrome
-  function renderLive() {
-    const items = D().live.map((p) => {
-      const x = p.mcap_usd / Math.max(p.tvl_usd, 1);
-      return `<span class="livetok"><b>${esc(p.name)}</b><span class="m">${money(p.mcap_usd)}</span><span class="x">${x.toFixed(2)}× TVL</span></span>`;
-    }).join('');
-    $('live').innerHTML = `<h2>Already trading — the market's own values, never mixed into the board</h2><div class="live-strip">${items}</div>`;
-  }
-
-  function renderChrome() {
-    const d = D();
-    const covered = d.rows.filter((r) => r.on_watchlist).length;
-    $('topstats').innerHTML = `
-      <div class="tstat gold"><b>${d.rows.length}</b><span>protocols ranked</span></div>
-      <div class="tstat gold"><b>${covered}/${d.watchlist_size}</b><span>watchlist covered</span></div>
-      <div class="tstat"><b>${money(d.rows.reduce((s, r) => s + r.tvl_usd, 0))}</b><span>combined TVL</span></div>
-      <div class="tstat"><b>${money(d.floor_usd)}</b><span>watchlist floor</span></div>
-      <div class="tstat"><b>${esc(d.model.version)}</b><span>model · snapshot ${esc(d.as_of)}</span></div>
-    `;
-    $('foot').innerHTML = `
-      <span><b>Aether Radar</b> — implied values are the model's claim, not a price and not financial advice.</span>
-      <span class="right">snapshot ${esc(d.as_of)} · DefiLlama protocols endpoint · ${esc(d.model.version_label)}</span>
-    `;
-  }
-
-  // ---------------------------------------------------------------- filters
+  // ---------------------------------------------------------------- chrome
   function fillFilters() {
     const d = D();
     const chains = [...new Set(d.rows.flatMap((r) => r.chains))].sort();
     $('f-chain').innerHTML = '<option value="">chain — all</option>' + chains.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
-    const fams = [...new Set(d.rows.map(familyOf))].sort();
-    $('f-cat').innerHTML = '<option value="">family — all</option>' + fams.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
-    $('f-tvl').innerHTML =
-      '<option value="">TVL — all bands</option>' +
-      `<option value="floor">≥ ${money(d.floor_usd)} (watchlist floor)</option>` +
-      '<option value="mid">$10M – floor</option>' +
-      '<option value="small">&lt; $10M</option>';
-    $('f-age').innerHTML =
-      '<option value="">age — all bands</option>' +
-      '<option value="young">&lt; 180d without token</option>' +
-      '<option value="y1">180–365d</option>' +
-      '<option value="y2">1–2y</option>' +
-      '<option value="old">≥ 2y</option>' +
-      '<option value="unknown">unknown</option>';
+    const cats = [...new Set(d.rows.map((r) => r.category || ''))].filter(Boolean).sort();
+    $('f-cat').innerHTML = '<option value="">category — all</option>' + cats.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
+    const sorts = [
+      { key: 'rank', label: 'sort: rank (implied value)' },
+      { key: 'tvl', label: 'sort: TVL' },
+      { key: 'implied', label: 'sort: implied value' },
+      { key: 'multiple', label: 'sort: implied ÷ TVL' },
+      { key: 'edge', label: 'sort: discount / odds' },
+      { key: 'age', label: 'sort: age' },
+      { key: 'change', label: 'sort: 7d growth' },
+      { key: 'name', label: 'sort: name' },
+    ];
+    $('f-sort').innerHTML = sorts.map((s) => `<option value="${s.key}">${esc(s.label)}</option>`).join('');
   }
 
   function wireControls() {
     $('f-q').addEventListener('input', (e) => { state.q = e.target.value; renderBoard(); });
     $('f-chain').addEventListener('change', (e) => { state.chain = e.target.value; renderBoard(); });
-    $('f-cat').addEventListener('change', (e) => { state.family = e.target.value; renderBoard(); });
-    $('f-tvl').addEventListener('change', (e) => { state.tvlBand = e.target.value; renderBoard(); });
-    $('f-age').addEventListener('change', (e) => { state.ageBand = e.target.value; renderBoard(); });
-    $('f-reset').addEventListener('click', () => {
-      state.q = state.chain = state.family = state.tvlBand = state.ageBand = '';
-      $('f-q').value = '';
-      ['f-chain', 'f-cat', 'f-tvl', 'f-age'].forEach((id) => { $(id).value = ''; });
+    $('f-cat').addEventListener('change', (e) => { state.cat = e.target.value; renderBoard(); });
+    $('f-sort').addEventListener('change', (e) => {
+      const key = e.target.value;
+      state.sort = { key, dir: ['rank', 'name', 'lane', 'chains'].includes(key) ? 1 : -1 };
       renderBoard();
     });
-    $('btn-method').addEventListener('click', () => {
-      const p = $('method');
-      p.hidden = !p.hidden;
-      $('btn-method').classList.toggle('ghost', !p.hidden);
-      $('live').hidden = true;
+    $('f-reset').addEventListener('click', () => {
+      state.q = state.chain = state.cat = '';
+      state.sort = { key: 'rank', dir: 1 };
+      state.tab = 'all';
+      $('f-q').value = '';
+      ['f-chain', 'f-cat', 'f-sort'].forEach((id) => { $(id).value = id === 'f-sort' ? 'rank' : ''; });
+      renderTabs(); renderBoard();
     });
-    $('btn-live').addEventListener('click', () => {
-      const p = $('live');
-      p.hidden = !p.hidden;
-      $('method').hidden = true;
+    $('btn-method').addEventListener('click', (e) => { e.preventDefault(); showView('method'); });
+    document.querySelectorAll('[data-nav]').forEach((a) => {
+      a.addEventListener('click', (e) => { e.preventDefault(); window.location.hash = a.getAttribute('href').slice(1); });
     });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDetail(); });
   }
 
-  /** Deep links: ?detail=<slug>, ?chain=<chain>, ?family=<fam>, ?tvl=<band>, ?age=<band>, ?method=1.
-   *  A reader can bookmark a protocol or a filtered view; the screenshots use the same links. */
-  function applyDeepLink() {
-    const p = new URLSearchParams(window.location.search);
-    const link = {
-      chain: 'f-chain', family: 'f-cat', tvl: 'f-tvl', age: 'f-age',
-    };
-    for (const [key, id] of Object.entries(link)) {
-      const v = p.get(key);
-      if (!v || !$(id)) continue;
-      const opt = [...$(id).options].find((o) => o.value === v);
-      if (!opt) continue;
-      $(id).value = v;
-      if (key === 'chain') state.chain = v;
-      if (key === 'family') state.family = v;
-      if (key === 'tvl') state.tvlBand = v;
-      if (key === 'age') state.ageBand = v;
-    }
-    if (p.get('q')) { state.q = p.get('q'); $('f-q').value = state.q; }
-    if (p.get('method') === '1') $('method').hidden = false;
-    if (p.get('live') === '1') $('live').hidden = false;
-    const slug = p.get('detail');
-    return slug && D().rows.some((r) => r.slug === slug) ? slug : null;
-  }
-
-  // ---------------------------------------------------------------- boot
   function boot() {
-    renderChrome();
+    renderKpis();
+    renderIntegrity();
+    renderTabs();
     fillFilters();
-    renderSignal();
-    renderMethod();
-    renderLive();
     wireControls();
-    const detailSlug = applyDeepLink();
     renderBoard();
-    if (detailSlug) openDetail(detailSlug);
+    applyHash();
   }
 
   if (window.__AETHER_DEFER) window.addEventListener('load', boot);
