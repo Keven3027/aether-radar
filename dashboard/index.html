@@ -3,13 +3,48 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Radar: pre-token protocols ranked by implied value</title>
+<title>Aether Radar — pre-token protocols ranked by implied value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<a class="skip" href="#board">Skip to the board</a>
-<main id="board" tabindex="-1" aria-busy="true"></main>
-<script src="../data.js"></script>
+<header class="top">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <div>
+      <h1>AETHER RADAR</h1>
+      <p class="sub">pre-token protocols ranked by regression-implied value</p>
+    </div>
+  </div>
+  <div class="topstats" id="topstats"></div>
+  <nav class="topnav">
+    <button id="btn-live" class="ghost" type="button">Live tokens</button>
+    <button id="btn-method" class="ghost" type="button">Methodology</button>
+  </nav>
+</header>
+
+<section id="signal" class="signal"></section>
+
+<section id="method" class="panel method" hidden></section>
+<section id="live" class="panel live" hidden></section>
+
+<section class="controls" id="controls">
+  <input id="f-q" type="search" placeholder="Search protocol, chain, category…" spellcheck="false" aria-label="Search">
+  <select id="f-chain" aria-label="Chain"></select>
+  <select id="f-cat" aria-label="Category family"></select>
+  <select id="f-tvl" aria-label="TVL band"></select>
+  <select id="f-age" aria-label="Age band"></select>
+  <button id="f-reset" class="ghost" type="button">Reset</button>
+  <span id="count" class="count"></span>
+</section>
+
+<main id="board" tabindex="-1"></main>
+
+<aside id="detail" class="detail" hidden></aside>
+<div id="shade" class="shade" hidden></div>
+
+<footer class="foot" id="foot"></footer>
+
+<script src="data.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
