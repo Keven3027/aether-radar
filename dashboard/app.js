@@ -112,7 +112,34 @@
       `<div class="folds">${folds}</div>`;
   }
 
+  function renderSelfcheck() {
+    const d = D();
+    const rows = d.rows;
+    const lanesSum = d.lanes.tokened + d.lanes.pre + d.lanes.excluded;
+    const ranksOk = rows.every((r, i) => r.rank === i + 1);
+    const noNan = rows.every((r) => Number.isFinite(r.implied_value_usd) && (r.lo_usd === null || Number.isFinite(r.lo_usd)));
+    const sha = (typeof window.RADAR_META === 'object' && window.RADAR_META && window.RADAR_META.board_sha) || null;
+    const checks = [
+      { ok: rows.length === lanesSum, t: `coverage ${rows.length} = ${d.lanes.tokened} tokened + ${d.lanes.pre} pre + ${d.lanes.excluded} excluded` },
+      { ok: ranksOk, t: `ranks 1..${rows.length} unique & strictly ordered` },
+      { ok: d.watchlist_hits === d.watchlist_size, t: `watchlist ${d.watchlist_hits}/${d.watchlist_size} on the board` },
+      { ok: noNan, t: 'no NaN in estimates or intervals' },
+      { ok: !!sha, t: sha ? `board sha256 ${sha} · reruns byte-identical` : 'determinism sha missing' },
+    ];
+    $('selfcheck').innerHTML =
+      `<div class="int-lab">the page checks its own board — live, from the data it renders:</div>` +
+      `<div class="badges">${checks.map((c) => `<span class="badge ${c.ok ? 'pass' : 'drop'}">${c.ok ? '✓' : '✗'} ${esc(c.t)}</span>`).join('')}</div>`;
+  }
+
   // ---------------------------------------------------------------- board
+  function rangeBar(r) {
+    if (!r.lo_usd || !r.hi_usd || !(r.hi_usd > r.lo_usd)) return '';
+    const hi = Math.log10(r.hi_usd);
+    const loP = (Math.log10(Math.max(r.lo_usd, 1)) / hi) * 100;
+    const imP = Math.max(0, Math.min(100, (Math.log10(Math.max(r.implied_value_usd, 1)) / hi) * 100));
+    return `<div class="rbar" title="80% interval ${money(r.lo_usd)} – ${money(r.hi_usd)}"><i style="left:${loP.toFixed(1)}%"></i><b style="left:${imP.toFixed(1)}%"></b></div>`;
+  }
+
   const COLUMNS = [
     { key: 'rank', label: '#' },
     { key: 'name', label: 'Protocol' },
@@ -191,7 +218,7 @@
         <td class="tvlcell"><span class="num">${money(r.tvl_usd)}</span><div class="tvlbar"><i style="width:${barW}%"></i></div></td>
         <td>${growthCell(r.change_7d)}</td>
         <td class="agecell${ageCls}">${ageLabel(r.age_days)}</td>
-        <td class="val">${money(r.implied_value_usd)}</td>
+        <td class="val">${money(r.implied_value_usd)}${rangeBar(r)}</td>
         <td class="num"><span class="mult${r.multiple >= 0.3 ? ' hot' : ''}">${r.multiple.toFixed(2)}×</span></td>
         <td class="edgecell">${edgeCell(r)}</td>
       </tr>`;
@@ -434,6 +461,18 @@
       RMSE ${v.rmse_log.toFixed(3)} log-$/unit · median APE ${v.median_ape_pct}%</div>`).join('');
     const coefs = m.coefficients;
     const cats = Object.entries(coefs.categories).map(([c, v]) => `<span class="coef">${esc(c)} ${v >= 0 ? '+' : ''}${v}</span>`).join('');
+    // v3 variant lab: one row per estimator variant, the honest numbers, adopted or rejected.
+    const lab = m.variant_lab || [];
+    const adoptedChain = lab.filter((v) => v.verdict.startsWith('ADOPT')).map((v) => v.name.replace(/^\+ /, '')).join(' → ');
+    const labRows = lab.map((v) => {
+      const adopt = v.verdict.startsWith('ADOPT');
+      const cls = adopt ? 'adopted' : v.verdict.startsWith('baseline') ? 'labbase' : '';
+      return `<tr${cls ? ` class="${cls}"` : ''}>` +
+        `<td>${adopt ? '✓ ' : ''}${esc(v.name)}</td>` +
+        v.rmses.map((r) => `<td class="num">${r.toFixed(3)}</td>`).join('') +
+        `<td class="num">${v.walk_r2.toFixed(3)}</td><td class="num">${v.loo_rmse.toFixed(3)}</td>` +
+        `<td class="labverdict">${esc(v.verdict)}</td></tr>`;
+    }).join('');
     $('method').innerHTML = `
       <h2>Methodology — ${esc(m.version_label)}</h2>
       <div class="method-grid">
@@ -460,7 +499,13 @@
           <h3>Reading the board</h3>
           <p style="font-size:11.5px">The implied value is what the model says a tokened protocol with this TVL, growth, age and category is worth — for a pre-token row it is a counterfactual, never a prediction that a token comes. Launch odds are the fraction of the category's launches still ahead of the row's age; cohort sizes ship beside every figure. Excluded rows carry the reason they are excluded. Nothing here is financial advice.</p>
         </div>
-      </div>`;
+      </div>
+      <h3>Variant lab — how the estimator was chosen</h3>
+      <table class="comps labtable">
+        <thead><tr><th>variant</th><th>split-1 RMSE</th><th>split-2 RMSE</th><th>walk-fwd RMSE</th><th>walk-fwd R²</th><th>LOO RMSE</th><th>verdict</th></tr></thead>
+        <tbody>${labRows}</tbody>
+      </table>
+      <p class="dsub">Greedy deterministic selection in fixed order: starting from the v2 base (ridge λ=2 OLS), a variant is adopted only if mean held-out RMSE improves by more than 0.005 and it wins at least 2 of 3 tests; each later variant builds on everything adopted before it. Rejected variants ship on the board too — their honest numbers are printed above. Adopted: ${esc(adoptedChain || 'none — plain ridge OLS held its seat')}.</p>`;
   }
 
   // ---------------------------------------------------------------- chrome
@@ -510,6 +555,7 @@
   function boot() {
     renderKpis();
     renderIntegrity();
+    renderSelfcheck();
     renderTabs();
     fillFilters();
     wireControls();

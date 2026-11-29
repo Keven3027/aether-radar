@@ -351,3 +351,16 @@ tr:nth-child(-n+3) .rank { color: var(--amber); }
   .method-grid, .odds-grid { grid-template-columns: 1fr; }
   .dstats { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* v3: implied-value interval bar (lo–hi band with the point marker) */
+td.val .rbar { position: relative; height: 4px; margin-top: 3px; background: var(--line-soft); border-radius: 2px; overflow: visible; }
+td.val .rbar i { position: absolute; top: 0; bottom: 0; right: 0; background: var(--teal); opacity: .32; border-radius: 2px; }
+td.val .rbar b { position: absolute; top: -1px; width: 2px; height: 6px; background: var(--amber); border-radius: 1px; }
+
+/* v3: variant lab table (method view) — adopted rows carry a gold left border */
+.labtable td:nth-child(2), .labtable th:nth-child(2) { text-align: right; font-family: var(--mono); }
+.labtable tr.adopted td { background: rgba(245, 176, 46, 0.05); }
+.labtable tr.adopted td:first-child { border-left: 3px solid var(--amber); color: var(--gold); }
+.labtable tr.labbase td:first-child { border-left: 3px solid var(--teal); color: var(--muted); }
+.labtable td.labverdict { text-align: left; font-family: inherit; font-size: 10px; color: var(--dim); }
+.labtable tr.adopted td.labverdict { color: var(--green); }
