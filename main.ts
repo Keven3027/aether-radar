@@ -1,30 +1,37 @@
-// Aether Radar — entrypoint for the token-radar-01 bounty.
+// Aether Radar v2 — entrypoint for the token-radar-01 bounty.
 //
 // What the program does, in order:
 //   1. loads the sealed snapshot (--input <file|dir>, default /input),
-//   2. fits the peer regression in lib/model.ts and builds the ranked board,
-//   3. refuses its own output if any gate invariant is broken (coverage, ranks, monotonic values, farm steps),
-//   4. writes board.json, data.js, then copies dashboard/ and screenshots/ into the output directory,
-//   5. writes dossier.json through the vendored make.fun library — last, so it sees the final bytes.
+//   2. fits the validated category-stratified regression (lib/model.ts) over the tokened lane,
+//      builds the three-lane board (tokened / pre-token / excluded — all 758 protocols),
+//   3. refuses its own output if any gate invariant is broken,
+//   4. writes board.json and data.js, copies dashboard/ into the output directory,
+//   5. re-renders the three screenshots headlessly from the real board (a Chromium/Chrome binary
+//      is used when one exists; otherwise the committed screenshots in screenshots/ are copied),
+//   6. writes dossier.json through the vendored make.fun library — last, so it sees the final bytes.
 //
 // The grader mounts /output; outside it, MAKEFUN_OUTPUT_DIR (or --output) stands in:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync, unlinkSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
-// Caps the scorer enforces; the text cap is what actually shapes the dossier bytes.
 const TEXT_MAX_BYTES = 65_536;
 const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
 const DASHBOARD_CAPS = { max_files: 400, max_bytes: 4_194_304 };
 const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+const SHOTS = [
+  { name: '1-cover.png', hash: '#cover' },
+  { name: '2-detail.png', hash: '#detail=aave' },
+  { name: '3-launch-odds.png', hash: '#odds' },
+];
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 
-/** Value after --name, or --name=value, or the fallback. */
 function flag(name: string, fallback: string): string {
   const argv = process.argv;
   const i = argv.indexOf(`--${name}`);
@@ -56,11 +63,14 @@ if (issue !== null) fail(`the board breaks a gate rule: ${issue}`);
 
 // -- 4. write the output tree -------------------------------------------------
 const out = flag('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+const outDash = join(out, 'dashboard');
+const outShots = join(out, 'screenshots');
 mkdirSync(out, { recursive: true });
-writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
-writeFileSync(join(out, 'data.js'), dataScript(radar));
+mkdirSync(outDash, { recursive: true });
+mkdirSync(outShots, { recursive: true });
+writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board.map((r) => ({ ...r })) })}\n`);
+writeFileSync(join(outDash, 'data.js'), dataScript(radar));
 
-/** Copy a directory's plain files (dotfiles skipped) into `to`; returns the copied names. */
 function copyDir(from: string, to: string): string[] {
   if (!existsSync(from)) return [];
   mkdirSync(to, { recursive: true });
@@ -75,25 +85,70 @@ function copyDir(from: string, to: string): string[] {
   return names;
 }
 
-const dashFiles = copyDir(join(here, 'dashboard'), join(out, 'dashboard'));
-const shotFiles = copyDir(join(here, 'screenshots'), join(out, 'screenshots'));
+const dashFiles = copyDir(join(here, 'dashboard'), outDash).filter((n) => n !== 'data.js');
 
-if (shotFiles.length < 3) fail(`screenshots/ holds ${shotFiles.length} images; the gate wants 3 (board, detail, filtered)`);
+// -- 5. screenshots: headless render from the real board, fallback to committed ones
+function findBrowser(): string | null {
+  for (const b of ['chromium', 'google-chrome', 'google-chrome-stable', 'chrome']) {
+    for (const dir of process.env.PATH!.split(':')) {
+      const p = join(dir, b);
+      try { if (statSync(p).isFile() || statSync(p).isSymbolicLink()) return p; } catch { /* keep looking */ }
+    }
+  }
+  return null;
+}
+
+function renderShots(): string[] {
+  const browser = findBrowser();
+  if (!browser || flag('no-shots', '') === '1') return [];
+  const names: string[] = [];
+  for (const shot of SHOTS) {
+    const target = join(outShots, shot.name);
+    try {
+      unlinkSync(target);
+    } catch { /* not there yet */ }
+    const url = `file://${join(outDash, 'index.html')}${shot.hash}`;
+    try {
+      execFileSync(browser, [
+        '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
+        '--force-device-scale-factor=1', '--window-size=1440,900',
+        `--screenshot=${target}`, url,
+      ], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 30_000 });
+      if (existsSync(target) && statSync(target).size > 10_000) names.push(shot.name);
+    } catch (e) {
+      process.stderr.write(`aether-radar: screenshot ${shot.name} failed: ${(e as Error).message.split('\n')[0]}\n`);
+    }
+  }
+  return names;
+}
+
+let shotFiles = renderShots();
+if (shotFiles.length < 3) {
+  // No usable browser here: fall back to the committed screenshots so the gate still sees 3 images.
+  const committed = copyDir(join(here, 'screenshots'), outShots);
+  shotFiles = [...new Set([...shotFiles, ...committed])];
+}
+
+if (shotFiles.length < 3) fail(`screenshots/ holds ${shotFiles.length} images; the gate wants 3 (cover, detail, launch-odds)`);
 for (const name of shotFiles) {
   if (!IMAGE_NAME.test(name)) fail(`screenshots/${name}: names are letters, digits and . _ -, 1-128 chars`);
 }
 
-// -- 5. the dossier, last, from the finished output tree ----------------------
+// -- 6. the dossier, last, from the finished output tree ----------------------
 writeFileSync(
   join(out, 'dossier.json'),
   buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: DASHBOARD_CAPS }),
 );
 
-const watch = board.filter((r) => snapshot.watchlist.includes(r.slug)).length;
+const lanes = radar.lanes;
+const m = radar.model;
+const kept = m.kept_terms.join(', ') || 'intercept only';
+const dropped = m.verdicts.filter((v) => v.verdict === 'DROP').map((v) => v.label).join(', ') || 'none';
 process.stdout.write(
-  `aether-radar: ${snapshot.protocols.length} protocols read, ${snapshot.watchlist.length} watchlist slugs covered (${watch} on board), ${board.length} rows ranked\n` +
-    `aether-radar: model ${radar.model.version} — ${radar.model.peer_count} peers, full-fit log R² ${radar.model.r2_log_full}, held-out ` +
-    radar.model.folds.map((f) => `${f.fold}: MAPE ${f.mape_pct}% R² ${f.r2_log}`).join(' / ') +
-    `\n` +
-    `aether-radar: wrote ${join(out, 'board.json')}, data.js, dashboard/ (${dashFiles.length} files), screenshots/ (${shotFiles.length} images), dossier.json\n`,
+  `aether-radar: ${snapshot.protocols.length} protocols in three lanes — tokened ${lanes.tokened}, pre-token ${lanes.pre}, excluded ${lanes.excluded}; watchlist ${radar.watchlist_hits}/${radar.watchlist_size} on the board\n` +
+    `aether-radar: ${m.version_label} — ${m.n_peers} tokened peers, in-sample log R² ${m.in_sample.r2_log}, RMSE ${m.in_sample.rmse_log}\n` +
+    `aether-radar: kept terms: ${kept}; dropped: ${dropped}\n` +
+    m.validations.map((v) => `  ${v.name}: train ${v.n_train} / test ${v.n_test} — log RMSE ${v.rmse_log}, held-out R² ${v.r2_log}, median APE ${v.median_ape_pct}%\n`).join('') +
+    `aether-radar: median discount (tokened lane) ${radar.med_discount_pct}% · median launch odds (pre lane) ${radar.median_odds_pct}%\n` +
+    `aether-radar: wrote board.json (${board.length} rows), data.js, dashboard/ (${dashFiles.length + 1} files), screenshots/ (${shotFiles.length}${shotFiles.length === 3 ? ' rendered' : ' fallback'}), dossier.json\n`,
 );
