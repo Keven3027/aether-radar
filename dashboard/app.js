@@ -309,10 +309,13 @@
       return `<li>${esc(body)}<span class="meta">${esc(meta)}</span></li>`;
     }).join('');
     const flags = r.flags.map((f) => `<span class="flag">${esc(f)}</span>`).join('');
+    const chainLine = r.chains.length
+      ? `<span class="chainline" title="${esc(r.chains.join(', '))}">${esc(r.chains.slice(0, 6).join(', '))}${r.chains.length > 6 ? ` <b>+${r.chains.length - 6} more</b>` : ''}</span>`
+      : 'no chain recorded';
     $('detail').innerHTML = `
       <button class="close" id="d-close" type="button">Close ✕</button>
       <h2>${esc(r.name)}${r.on_watchlist ? '<span class="wbadge">watchlist</span>' : ''}</h2>
-      <p class="dsub">#${r.rank} overall · <span class="lanepill ${r.lane}">${LANE_LABEL[r.lane]}</span> · ${esc(r.category || 'uncategorized')} · ${esc(r.chains.join(', ')) || 'no chain recorded'}${r.listed_at ? ` · tracked since ${esc(r.listed_at)} (${ageLabel(r.age_days)})` : ' · tracking date unknown'}${flags ? '<br>' + flags : ''}</p>
+      <p class="dsub">#${r.rank} overall · <span class="lanepill ${r.lane}">${LANE_LABEL[r.lane]}</span> · ${esc(r.category || 'uncategorized')} · ${chainLine}${r.listed_at ? ` · tracked since ${esc(r.listed_at)} (${ageLabel(r.age_days)})` : ' · tracking date unknown'}${flags ? '<br>' + flags : ''}</p>
       <div class="dstats">
         <div class="dstat"><b>${money(r.tvl_usd)}</b><span>TVL</span></div>
         <div class="dstat teal"><b>${r.change_7d === null ? '—' : signed(r.change_7d) + '%'}</b><span>7d TVL</span></div>

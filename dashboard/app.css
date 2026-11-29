@@ -261,6 +261,7 @@ tr:nth-child(-n+3) .rank { color: var(--amber); }
 .detail .close:hover { color: var(--red); border-color: var(--red); }
 .detail h2 { margin: 2px 0 2px; font-size: 19px; }
 .detail .dsub { color: var(--muted); font-size: 12px; margin: 0 0 12px; }
+.detail .dsub .chainline b { color: var(--muted); font-weight: 600; white-space: nowrap; }
 .flag {
   display: inline-block; margin: 0 4px 2px 0; padding: 0 7px; border-radius: 8px;
   font: 700 9.5px/1.7 ui-sans-serif; letter-spacing: 0.07em; text-transform: uppercase;
