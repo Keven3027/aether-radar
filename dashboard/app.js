@@ -372,7 +372,7 @@
       `<line x1="${padL}" y1="${y(p)}" x2="${W - 12}" y2="${y(p)}" stroke="var(--line-soft)"/><text x="${padL - 6}" y="${y(p) + 3}" text-anchor="end" font-size="9" fill="var(--dim)">${p}%</text>`
     ).join('');
     const xticks = edges.map((e) =>
-      `<text x="${x(e)}" y="${H - 8}" text-anchor="middle" font-size="9" fill="var(--dim)">${e >= 365 ? (e / 365) + 'y' : e + 'd'}</text>`
+      `<text x="${x(e)}" y="${H - 8}" text-anchor="middle" font-size="9" fill="var(--dim)">${e >= 365 ? (e / 365).toFixed(1).replace(/\.0$/, '') + 'y' : e + 'd'}</text>`
     ).join('');
     const bandRows = g.rows.map((b) =>
       `<tr><td>${esc(b.band)}</td><td>${b.n}</td><td>${b.n_tokened}</td><td>${pct(b.share, 1)}</td></tr>`
