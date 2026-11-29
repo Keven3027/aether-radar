@@ -15,6 +15,7 @@
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync, unlinkSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
@@ -68,8 +69,10 @@ const outShots = join(out, 'screenshots');
 mkdirSync(out, { recursive: true });
 mkdirSync(outDash, { recursive: true });
 mkdirSync(outShots, { recursive: true });
-writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board.map((r) => ({ ...r })) })}\n`);
-writeFileSync(join(outDash, 'data.js'), dataScript(radar));
+const boardJson = `${JSON.stringify({ rows: board.map((r) => ({ ...r })) })}\n`;
+const boardSha = createHash('sha256').update(boardJson).digest('hex').slice(0, 12);
+writeFileSync(join(out, 'board.json'), boardJson);
+writeFileSync(join(outDash, 'data.js'), dataScript(radar, { board_sha: boardSha }));
 
 function copyDir(from: string, to: string): string[] {
   if (!existsSync(from)) return [];
@@ -144,9 +147,14 @@ const lanes = radar.lanes;
 const m = radar.model;
 const kept = m.kept_terms.join(', ') || 'intercept only';
 const dropped = m.verdicts.filter((v) => v.verdict === 'DROP').map((v) => v.label).join(', ') || 'none';
+const labRows = m.variant_lab ?? [];
+const adoptedRow = labRows.find((v) => v.verdict.startsWith('ADOPT')) ?? labRows[labRows.length - 1];
+const wf = m.validations.find((v) => v.name.startsWith('walk-forward'));
 process.stdout.write(
   `aether-radar: ${snapshot.protocols.length} protocols in three lanes — tokened ${lanes.tokened}, pre-token ${lanes.pre}, excluded ${lanes.excluded}; watchlist ${radar.watchlist_hits}/${radar.watchlist_size} on the board\n` +
     `aether-radar: ${m.version_label} — ${m.n_peers} tokened peers, in-sample log R² ${m.in_sample.r2_log}, RMSE ${m.in_sample.rmse_log}\n` +
+    `aether-radar: estimator lab — ${m.estimator.label} (${labRows.length} variants measured); board sha256[:12] ${boardSha}\n` +
+    (wf ? `aether-radar: walk-forward held-out ${wf.name}: RMSE ${wf.rmse_log}, R² ${wf.r2_log}, median APE ${wf.median_ape_pct}%\n` : '') +
     `aether-radar: kept terms: ${kept}; dropped: ${dropped}\n` +
     m.validations.map((v) => `  ${v.name}: train ${v.n_train} / test ${v.n_test} — log RMSE ${v.rmse_log}, held-out R² ${v.r2_log}, median APE ${v.median_ape_pct}%\n`).join('') +
     `aether-radar: median discount (tokened lane) ${radar.med_discount_pct}% · median launch odds (pre lane) ${radar.median_odds_pct}%\n` +

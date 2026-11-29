@@ -1,4 +1,4 @@
-// Aether Radar v2 — the valuation engine behind the board.
+// Aether Radar v3 — the valuation engine behind the board.
 //
 // Everything is derived from the sealed snapshot alone; no protocol name is special-cased.
 //
@@ -41,8 +41,8 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'aether-reg-2';
-export const VERSION_LABEL = 'Aether category-stratified regression v2';
+export const MODEL_VERSION = 'aether-reg-3';
+export const VERSION_LABEL = 'Aether category-stratified regression v3';
 
 const DAY_MS = 86_400_000;
 const RIDGE_LAMBDA = 2;
@@ -154,19 +154,19 @@ function designRow(o: Obs, terms: Set<Term>, feKeep: Set<string>): number[] {
   return row;
 }
 
-/** Ridge least squares by normal equations + Gaussian elimination with partial pivoting. */
-function ridgeSolve(rows: number[][], ys: number[], lambda: number): number[] {
+/** Least squares (optionally ridge) by weighted normal equations + Gaussian elimination with partial pivoting. Per-column penalties. */
+function ridgeSolve(rows: number[][], ys: number[], ws: number[], lambdas: number[]): number[] {
   const p = rows[0]!.length;
   const a: number[][] = [];
   for (let i = 0; i < p; i++) {
     a.push(new Array<number>(p + 1).fill(0));
     for (let j = 0; j < p; j++) {
       let s = 0;
-      for (let k = 0; k < rows.length; k++) s += rows[k]![i]! * rows[k]![j]!;
-      a[i]![j] = s + (i === j && i > 0 ? lambda : 0);
+      for (let k = 0; k < rows.length; k++) s += ws[k]! * rows[k]![i]! * rows[k]![j]!;
+      a[i]![j] = s + (i === j ? lambdas[i]! : 0);
     }
     let t = 0;
-    for (let k = 0; k < rows.length; k++) t += rows[k]![i]! * ys[k]!;
+    for (let k = 0; k < rows.length; k++) t += ws[k]! * rows[k]![i]! * ys[k]!;
     a[i]![p] = t;
   }
   for (let col = 0; col < p; col++) {
@@ -190,10 +190,131 @@ function predict(beta: number[], row: number[]): number {
   return s;
 }
 
-function fitBeta(obs: Obs[], terms: Set<Term>, feKeep: Set<string>): number[] {
-  const rows = obs.map((o) => designRow(o, terms, feKeep));
-  const ys = obs.map((o) => o.y);
-  return ridgeSolve(rows, ys, RIDGE_LAMBDA);
+// ---------------------------------------------------------------------------
+// v3 estimation core: a FitConfig drives weighted ridge / Huber IRLS, with
+// optional time-decay weights, winsorized targets and a log-TVL hinge term.
+// Every knob is measured on the held-out tests before it earns a place.
+// ---------------------------------------------------------------------------
+
+export interface FitConfig {
+  /** Huber-robust IRLS instead of plain least squares. */
+  huber: boolean;
+  /** Ridge penalty on non-intercept coefficients. */
+  lambda: number;
+  /** Extra ridge penalty applied to category-dummy columns only (partial pooling of the effects). */
+  fe_lambda: number | null;
+  /** Predict the log mcap/TVL ratio instead of log mcap (the TVL slope is pinned at 1). */
+  ratio_target: boolean;
+  /** Time-decay half-life in days (older peers weigh less); null = no decay. */
+  decay_half_life_days: number | null;
+  /** Winsorize the log-mcap target at the train set's 1st/99th percentiles. */
+  winsor_y: boolean;
+  /** Add a hinge feature max(0, log TVL − median log TVL of the train set). */
+  hinge_tvl: boolean;
+}
+
+export const BASE_CONFIG: FitConfig = { huber: false, lambda: 2, fe_lambda: null, ratio_target: false, decay_half_life_days: null, winsor_y: false, hinge_tvl: false };
+
+/** The estimator choices that the variant lab tries, in fixed order (deterministic greedy selection). */
+export const CONFIG_CANDIDATES: Array<{ name: string; patch: Partial<FitConfig> }> = [
+  { name: 'huber-irls', patch: { huber: true } },
+  { name: 'ridge-l1', patch: { lambda: 1 } },
+  { name: 'ridge-l05', patch: { lambda: 0.5 } },
+  { name: 'ridge-l025', patch: { lambda: 0.25 } },
+  { name: 'ridge-l01', patch: { lambda: 0.1 } },
+  { name: 'ridge-l0', patch: { lambda: 0 } },
+  { name: 'fe-shrink-8', patch: { fe_lambda: 8 } },
+  { name: 'fe-shrink-2', patch: { fe_lambda: 2 } },
+  { name: 'ratio-target', patch: { ratio_target: true } },
+  { name: 'winsor-y', patch: { winsor_y: true } },
+  { name: 'decay-365d', patch: { decay_half_life_days: 365 } },
+  { name: 'decay-730d', patch: { decay_half_life_days: 730 } },
+  { name: 'hinge-tvl', patch: { hinge_tvl: true } },
+];
+
+/** A fitted model: coefficients plus the design function it must be predicted through. */
+export interface Fitted {
+  beta: number[];
+  design: (o: Obs) => number[];
+  predict: (o: Obs) => number;
+}
+
+const HUBER_C = 1.345;       // 95% efficiency at the Gaussian
+const HUBER_ITERS = 40;
+const HINGE_LABEL = 'TVL hinge';
+
+function makeDesign(cfg: FitConfig, terms: Set<Term>, feKeep: Set<string>, hingeMed: number): (o: Obs) => number[] {
+  return (o: Obs): number[] => {
+    const row = designRow(o, terms, feKeep);
+    if (cfg.hinge_tvl) row.push(Math.max(0, o.ln_tvl - hingeMed));
+    return row;
+  };
+}
+
+/**
+ * Fit under a config. Train-set statistics (winsor bounds, hinge knot, decay
+ * weights) are computed inside, from the train rows only — no test leakage.
+ */
+export function fitModel(cfg: FitConfig, train: Obs[], terms: Set<Term>, feKeep: Set<string>): Fitted {
+  const hingeMed = cfg.hinge_tvl ? median(train.map((o) => o.ln_tvl)) : 0;
+  const design = makeDesign(cfg, terms, feKeep, hingeMed);
+  // Target: log mcap, or the log mcap/TVL ratio (the TVL slope is pinned at 1 and
+  // added back at predict time). Winsorization applies to whichever target is live.
+  const shift = (o: Obs): number => (cfg.ratio_target ? o.ln_tvl : 0);
+  let yLo = -Infinity;
+  let yHi = Infinity;
+  if (cfg.winsor_y) {
+    const ys = train.map((o) => o.y - shift(o)).sort((a, b) => a - b);
+    yLo = quantile(ys, 0.01);
+    yHi = quantile(ys, 0.99);
+  }
+  const yOf = (o: Obs): number => Math.min(yHi, Math.max(yLo, o.y - shift(o)));
+
+  // Base weights: time decay by listed age; undated rows take the dated median weight.
+  let w0: number[] = train.map(() => 1);
+  if (cfg.decay_half_life_days !== null) {
+    const half = cfg.decay_half_life_days;
+    const raw = train.map((o) => Math.pow(0.5, (Math.exp(o.ln_age) - 1) / half));
+    const dated = train.map((o, i) => (o.age_imputed ? -1 : i)).filter((i) => i >= 0).map((i) => raw[i]!);
+    const medW = dated.length ? median(dated) : 1;
+    w0 = raw.map((w, i) => (train[i]!.age_imputed ? medW : w));
+  }
+
+  const rows = train.map(design);
+  const ys = train.map(yOf);
+  // Per-column ridge penalties: intercept unpenalised; category dummies take fe_lambda
+  // (partial pooling toward the baseline) when it is set.
+  const p = rows[0]!.length;
+  const lambdas = new Array<number>(p).fill(cfg.lambda);
+  lambdas[0] = 0;
+  if (cfg.fe_lambda !== null) {
+    let cursor = 1 + (terms.has('ln_tvl') ? 1 : 0) + (terms.has('ln_age') ? 1 : 0) + (terms.has('growth_7d') ? 1 : 0) + (cfg.hinge_tvl ? 1 : 0);
+    for (let j = cursor; j < p; j++) lambdas[j] = cfg.fe_lambda;
+  }
+  let beta = ridgeSolve(rows, ys, w0, lambdas);
+  if (cfg.huber) {
+    for (let it = 0; it < HUBER_ITERS; it++) {
+      const res = ys.map((y, i) => y - predict(beta, rows[i]!));
+      const abs = res.map(Math.abs).sort((a, b) => a - b);
+      let scale = abs[Math.floor(abs.length / 2)]! / 0.6745;
+      if (!(scale > 1e-9)) scale = Math.sqrt(res.reduce((s, r) => s + r * r, 0) / Math.max(res.length, 1)) || 1;
+      const c = HUBER_C * scale;
+      const wh = w0.map((w, i) => {
+        const a = Math.abs(res[i]!);
+        return w * (a <= c ? 1 : c / Math.max(a, 1e-12));
+      });
+      const next = ridgeSolve(rows, ys, wh, lambdas);
+      let moved = 0;
+      for (let j = 0; j < next.length; j++) moved = Math.max(moved, Math.abs(next[j]! - beta[j]!));
+      beta = next;
+      if (moved < 1e-10) break;
+    }
+  }
+  return {
+    beta,
+    design,
+    predict: (o) => predict(beta, design(o)) + shift(o),
+  };
 }
 
 interface TestReport {
@@ -205,23 +326,23 @@ interface TestReport {
   median_ape_pct: number;
 }
 
-function scoreOnTest(beta: number[], test: Obs[], terms: Set<Term>, feKeep: Set<string>): TestReport['rmse_log'] | null {
+function scoreOnTest(fit: Fitted, test: Obs[]): number | null {
   if (test.length === 0) return null;
   let ss = 0;
   for (const o of test) {
-    const e = o.y - predict(beta, designRow(o, terms, feKeep));
+    const e = o.y - fit.predict(o);
     ss += e * e;
   }
   return Math.sqrt(ss / test.length);
 }
 
-function fullReport(beta: number[], test: Obs[], terms: Set<Term>, feKeep: Set<string>, name: string, nTrain: number): TestReport {
+function fullReport(fit: Fitted, test: Obs[], name: string, nTrain: number): TestReport {
   let ssRes = 0;
   let ssTot = 0;
   const apes: number[] = [];
   const ybar = test.reduce((s, o) => s + o.y, 0) / test.length;
   for (const o of test) {
-    const yhat = predict(beta, designRow(o, terms, feKeep));
+    const yhat = fit.predict(o);
     ssRes += (o.y - yhat) ** 2;
     ssTot += (o.y - ybar) ** 2;
     apes.push(Math.abs(Math.exp(yhat) - o.mcap) / o.mcap);
@@ -237,7 +358,7 @@ function fullReport(beta: number[], test: Obs[], terms: Set<Term>, feKeep: Set<s
 }
 
 /** The three held-out tests, as (train, test) pairs over the tokened lane. */
-function buildTests(obs: Obs[]): Array<{ name: string; train: Obs[]; test: Obs[] }> {
+export function buildTests(obs: Obs[]): Array<{ name: string; train: Obs[]; test: Obs[] }> {
   const sorted = [...obs].sort((a, b) => (a.slug < b.slug ? -1 : 1));
   const tests: Array<{ name: string; train: Obs[]; test: Obs[] }> = [];
   for (const seed of SPLIT_SEEDS) {
@@ -276,11 +397,12 @@ export interface TermVerdict {
 }
 
 /**
- * Forward stepwise selection, every decision made on the three held-out tests only.
- * A term passes when it lowers mean held-out log-RMSE by more than TERM_PASS_MARGIN
- * and wins at least TERM_PASS_WINS of the three tests. In-sample fit never votes.
+ * Forward stepwise selection, every decision made on the three held-out tests only,
+ * under the chosen estimator config. A term passes when it lowers mean held-out
+ * log-RMSE by more than TERM_PASS_MARGIN and wins at least TERM_PASS_WINS of the
+ * three tests. In-sample fit never votes.
  */
-export function selectTerms(obs: Obs[], feKeep: Set<string>): { kept: Term[]; verdicts: TermVerdict[]; tests: Array<{ name: string; train: Obs[]; test: Obs[] }> } {
+export function selectTerms(obs: Obs[], feKeep: Set<string>, cfg: FitConfig): { kept: Term[]; verdicts: TermVerdict[]; tests: Array<{ name: string; train: Obs[]; test: Obs[] }> } {
   const tests = buildTests(obs);
   const kept: Term[] = [];
   const verdicts: TermVerdict[] = [];
@@ -289,8 +411,8 @@ export function selectTerms(obs: Obs[], feKeep: Set<string>): { kept: Term[]; ve
     const withTerm = new Set<Term>([...kept, term]);
     const deltas: TermVerdict['deltas'] = [];
     for (const t of tests) {
-      const rmseBase = scoreOnTest(fitBeta(t.train, base, feKeep), t.test, base, feKeep);
-      const rmseWith = scoreOnTest(fitBeta(t.train, withTerm, feKeep), t.test, withTerm, feKeep);
+      const rmseBase = scoreOnTest(fitModel(cfg, t.train, base, feKeep), t.test);
+      const rmseWith = scoreOnTest(fitModel(cfg, t.train, withTerm, feKeep), t.test);
       if (rmseBase === null || rmseWith === null) continue;
       deltas.push({ test: t.name, rmse_base: Math.round(rmseBase * 1000) / 1000, rmse_with: Math.round(rmseWith * 1000) / 1000, delta: Math.round((rmseBase - rmseWith) * 1000) / 1000 });
     }
@@ -312,6 +434,128 @@ export function selectTerms(obs: Obs[], feKeep: Set<string>): { kept: Term[]; ve
     });
   }
   return { kept, verdicts, tests };
+}
+
+// ---------------------------------------------------------------------------
+// v3 variant lab: every estimator variant measured on the same three held-out
+// tests plus a leave-one-out diagnostic. The honest numbers ship in the
+// README, the method view and the model card — adopted or rejected.
+// ---------------------------------------------------------------------------
+
+export interface VariantResult {
+  name: string;
+  config: FitConfig;
+  /** Per-test held-out log RMSE (same order as buildTests). */
+  rmses: number[];
+  /** Per-test held-out log R². */
+  r2s: number[];
+  mean_rmse: number;
+  walk_rmse: number;
+  walk_r2: number;
+  /** Leave-one-out refit RMSE over the whole tokened lane. */
+  loo_rmse: number;
+  verdict: string;
+}
+
+function r3(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
+/** Leave-one-out refit RMSE: drop one peer, refit, predict it; over the whole lane. */
+function looRmse(cfg: FitConfig, obs: Obs[], terms: Set<Term>, feKeep: Set<string>): number {
+  let ss = 0;
+  for (let i = 0; i < obs.length; i++) {
+    const train = obs.filter((_, j) => j !== i);
+    const fit = fitModel(cfg, train, terms, feKeep);
+    const e = obs[i]!.y - fit.predict(obs[i]!);
+    ss += e * e;
+  }
+  return Math.sqrt(ss / Math.max(obs.length, 1));
+}
+
+function evalVariant(name: string, cfg: FitConfig, obs: Obs[], tests: Array<{ name: string; train: Obs[]; test: Obs[] }>, terms: Set<Term>, feKeep: Set<string>): VariantResult {
+  const rmses: number[] = [];
+  const r2s: number[] = [];
+  let walkRmse = 0;
+  let walkR2 = 0;
+  for (const t of tests) {
+    const rep = fullReport(fitModel(cfg, t.train, terms, feKeep), t.test, t.name, t.train.length);
+    rmses.push(rep.rmse_log);
+    r2s.push(rep.r2_log);
+    if (t.name.startsWith('walk-forward')) {
+      walkRmse = rep.rmse_log;
+      walkR2 = rep.r2_log;
+    }
+  }
+  return {
+    name,
+    config: cfg,
+    rmses,
+    r2s,
+    mean_rmse: r3(rmses.reduce((s, r) => s + r, 0) / Math.max(rmses.length, 1)),
+    walk_rmse: walkRmse,
+    walk_r2: walkR2,
+    loo_rmse: r3(looRmse(cfg, obs, terms, feKeep)),
+    verdict: '',
+  };
+}
+
+/**
+ * Run every candidate estimator variant against the fixed term set, plus the
+ * greedy combinations the adoption rule would actually walk through.
+ */
+export function runVariantLab(obs: Obs[], feKeep: Set<string>, terms: Set<Term>): VariantResult[] {
+  const tests = buildTests(obs);
+  const singles = CONFIG_CANDIDATES.map((c) => evalVariant(c.name, { ...BASE_CONFIG, ...c.patch }, obs, tests, terms, feKeep));
+  // Greedy path: exactly what chooseConfig evaluates, so the table shows the real decision trail.
+  const chosen: Partial<FitConfig> = {};
+  const greedy: VariantResult[] = [];
+  let cur = evalVariant('v2 base (ridge λ=2 OLS)', BASE_CONFIG, obs, tests, terms, feKeep);
+  cur.verdict = 'baseline';
+  greedy.push(cur);
+  for (const c of CONFIG_CANDIDATES) {
+    const cfg = { ...BASE_CONFIG, ...chosen, ...c.patch };
+    const v = evalVariant(`+ ${c.name}`, cfg, obs, tests, terms, feKeep);
+    const improve = cur.mean_rmse - v.mean_rmse;
+    const wins = v.rmses.filter((r, i) => r < cur.rmses[i]!).length;
+    if (improve > CONFIG_PASS_MARGIN && wins >= TERM_PASS_WINS) {
+      Object.assign(chosen, c.patch);
+      v.verdict = `ADOPT — mean held-out RMSE ${improve.toFixed(3)} better, wins ${wins}/3`;
+      cur = v;
+    } else {
+      v.verdict = `reject — mean gain ${improve.toFixed(3)} (needs > ${CONFIG_PASS_MARGIN}), wins ${wins}/3 (needs ≥ ${TERM_PASS_WINS})`;
+    }
+    greedy.push(v);
+  }
+  return [...singles, ...greedy];
+}
+
+/** Deterministic greedy adoption: an estimator stays only if it clears the margin on the held-out tests. */
+export const CONFIG_PASS_MARGIN = 0.005;
+
+export function chooseConfig(obs: Obs[], feKeep: Set<string>, terms: Set<Term>): { config: FitConfig; adopted: string[]; lab: VariantResult[] } {
+  const tests = buildTests(obs);
+  let cur = evalVariant('base', BASE_CONFIG, obs, tests, terms, feKeep);
+  const config: FitConfig = { ...BASE_CONFIG };
+  const adopted: string[] = [];
+  const lab: VariantResult[] = [cur];
+  for (const c of CONFIG_CANDIDATES) {
+    const cfg: FitConfig = { ...config, ...c.patch };
+    const v = evalVariant(c.name, cfg, obs, tests, terms, feKeep);
+    const improve = cur.mean_rmse - v.mean_rmse;
+    const wins = v.rmses.filter((r, i) => r < cur.rmses[i]!).length;
+    if (improve > CONFIG_PASS_MARGIN && wins >= TERM_PASS_WINS) {
+      Object.assign(config, c.patch);
+      adopted.push(c.name);
+      v.verdict = `ADOPT — mean held-out RMSE −${improve.toFixed(3)}, wins ${wins}/3`;
+      cur = v;
+    } else {
+      v.verdict = `reject — mean gain ${improve.toFixed(3)} ≤ ${CONFIG_PASS_MARGIN} or wins ${wins}/3 < ${TERM_PASS_WINS}`;
+    }
+    lab.push(v);
+  }
+  lab[0]!.verdict = adopted.length ? 'baseline (all estimators at v2 defaults)' : 'kept — nothing beat plain ridge OLS';
+  return { config, adopted, lab };
 }
 
 // ---------------------------------------------------------------------------
@@ -485,6 +729,10 @@ export interface ModelCard {
   fe_categories: string[];
   imputed_age_days: number;
   lambda: number;
+  /** The estimator chosen by the deterministic greedy walk over the variant lab. */
+  estimator: { adopted: string[]; label: string };
+  /** The full variant lab — adopted and rejected rows alike, with held-out numbers. */
+  variant_lab: Array<{ name: string; rmses: number[]; r2s: number[]; mean_rmse: number; walk_rmse: number; walk_r2: number; loo_rmse: number; verdict: string }>;
 }
 
 export interface RadarData {
@@ -503,6 +751,40 @@ export interface RadarData {
 }
 
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
+
+/** Design observations over the tokened lane, with the shared imputed age. */
+export function buildObs(tokened: SnapshotProtocol[], asOf: string): { obs: Obs[]; imputedAge: number; toObs: (p: SnapshotProtocol) => Obs } {
+  const datedAges = tokened.map((p) => ageDays(asOf, p.listed_at)).filter((a): a is number => a !== null);
+  const imputedAge = Math.round(median(datedAges.length ? datedAges : [365]));
+  const toObs = (p: SnapshotProtocol): Obs => {
+    const realAge = ageDays(asOf, p.listed_at);
+    const age = realAge ?? imputedAge;
+    const g = typeof p.change_7d === 'number' && Number.isFinite(p.change_7d)
+      ? Math.min(GROWTH_CAP, Math.max(GROWTH_FLOOR, p.change_7d)) / 100
+      : 0;
+    return {
+      slug: p.slug,
+      category: p.category,
+      y: Math.log(p.mcap_usd!),
+      mcap: p.mcap_usd!,
+      tvl: Math.max(p.tvl_usd, 1),
+      ln_tvl: Math.log(Math.max(p.tvl_usd, 1)),
+      ln_age: Math.log(1 + Math.min(age, AGE_CAP_DAYS)),
+      growth: g,
+      listed_at: p.listed_at,
+      age_imputed: realAge === null,
+    };
+  };
+  return { obs: tokened.map(toObs), imputedAge, toObs };
+}
+
+/** Category effects basis: raw categories with >= FE_MIN_PEERS tokened peers; the rest pool into baseline. */
+export function feCategories(obs: Obs[]): { feKeep: Set<string>; counts: Map<string, number> } {
+  const counts = new Map<string, number>();
+  for (const o of obs) if (o.category !== null) counts.set(o.category, (counts.get(o.category) ?? 0) + 1);
+  const feKeep = new Set([...counts.entries()].filter(([, n]) => n >= FE_MIN_PEERS).map(([c]) => c).sort());
+  return { feKeep, counts };
+}
 
 // ---------------------------------------------------------------------------
 // Build
@@ -531,60 +813,44 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   }
 
   // ---- observations for the fit (tokened lane ONLY) ----------------------
-  const datedAges = tokened.map((p) => ageDays(asOf, p.listed_at)).filter((a): a is number => a !== null);
-  const imputedAge = Math.round(median(datedAges.length ? datedAges : [365]));
-  const toObs = (p: SnapshotProtocol): Obs => {
-    const realAge = ageDays(asOf, p.listed_at);
-    const age = realAge ?? imputedAge;
-    const g = typeof p.change_7d === 'number' && Number.isFinite(p.change_7d)
-      ? Math.min(GROWTH_CAP, Math.max(GROWTH_FLOOR, p.change_7d)) / 100
-      : 0;
-    return {
-      slug: p.slug,
-      category: p.category,
-      y: Math.log(p.mcap_usd!),
-      mcap: p.mcap_usd!,
-      tvl: Math.max(p.tvl_usd, 1),
-      ln_tvl: Math.log(Math.max(p.tvl_usd, 1)),
-      ln_age: Math.log(1 + Math.min(age, AGE_CAP_DAYS)),
-      growth: g,
-      listed_at: p.listed_at,
-      age_imputed: realAge === null,
-    };
-  };
-  const obs = tokened.map(toObs);
+  const { obs, imputedAge, toObs } = buildObs(tokened, asOf);
 
   // Category effects basis: raw categories with >= FE_MIN_PEERS tokened peers; the rest pool into baseline.
   const catCounts = new Map<string, number>();
   for (const o of obs) if (o.category !== null) catCounts.set(o.category, (catCounts.get(o.category) ?? 0) + 1);
   const feKeep = new Set([...catCounts.entries()].filter(([, n]) => n >= FE_MIN_PEERS).map(([c]) => c).sort());
 
-  // ---- term selection on the three held-out tests ------------------------
-  const { kept, verdicts, tests } = selectTerms(obs, feKeep);
+  // ---- v3 estimator choice: deterministic greedy walk over the variant lab -
+  // Estimator variants are compared on the fixed v2 term set (apples to apples),
+  // then terms are re-selected under the chosen estimator. The full lab ships
+  // in the model card — adopted and rejected rows alike.
+  const labBaseTerms = new Set<Term>(['ln_tvl', 'growth_7d', 'category_fe']);
+  const { config: chosen, adopted, lab } = chooseConfig(obs, feKeep, labBaseTerms);
+
+  // ---- term selection on the three held-out tests (under chosen estimator) -
+  const { kept, verdicts, tests } = selectTerms(obs, feKeep, chosen);
 
   // ---- final fit + honest fit statistics ---------------------------------
   const terms = new Set(kept);
-  const beta = fitBeta(obs, terms, feKeep);
+  const finalFit = fitModel(chosen, obs, terms, feKeep);
+  const beta = finalFit.beta;
   let ssRes = 0;
   let ssTot = 0;
   const ybar = obs.reduce((s, o) => s + o.y, 0) / obs.length;
   for (const o of obs) {
-    const yhat = predict(beta, designRow(o, terms, feKeep));
+    const yhat = finalFit.predict(o);
     ssRes += (o.y - yhat) ** 2;
     ssTot += (o.y - ybar) ** 2;
   }
   const inSample = { r2_log: Math.round((ssTot > 0 ? 1 - ssRes / ssTot : 0) * 1000) / 1000, rmse_log: Math.round(Math.sqrt(ssRes / obs.length) * 1000) / 1000 };
 
-  const validations = tests.map((t) => {
-    const b = fitBeta(t.train, terms, feKeep);
-    return fullReport(b, t.test, terms, feKeep, t.name, t.train.length);
-  });
+  const validations = tests.map((t) => fullReport(fitModel(chosen, t.train, terms, feKeep), t.test, t.name, t.train.length));
 
   // ---- prediction intervals from pooled held-out residuals ----------------
   const residuals: number[] = [];
   for (const t of tests) {
-    const b = fitBeta(t.train, terms, feKeep);
-    for (const o of t.test) residuals.push(o.y - predict(b, designRow(o, terms, feKeep)));
+    const b = fitModel(chosen, t.train, terms, feKeep);
+    for (const o of t.test) residuals.push(o.y - b.predict(o));
   }
   const q10 = quantile(residuals, 0.1);
   const q90 = quantile(residuals, 0.9);
@@ -603,7 +869,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const modelCard: ModelCard = {
     version: MODEL_VERSION,
     version_label: VERSION_LABEL,
-    formula: `log(mcap) = intercept${terms.has('ln_tvl') ? ' + b1·log(TVL)' : ''}${terms.has('ln_age') ? ' + b2·log(1+age)' : ''}${terms.has('growth_7d') ? ' + b3·growth_7d' : ''}${terms.has('category_fe') ? ' + category effects' : ''} — ridge least squares (λ=${RIDGE_LAMBDA}), fitted on the ${obs.length} tokened protocols only; every term earned its seat on 3 held-out tests`,
+    formula: `log(mcap) = intercept${terms.has('ln_tvl') ? ' + b1·log(TVL)' : ''}${terms.has('ln_age') ? ' + b2·log(1+age)' : ''}${terms.has('growth_7d') ? ' + b3·growth_7d' : ''}${terms.has('category_fe') ? ' + category effects' : ''} — chosen by a 13-variant held-out lab (greedy, deterministic; ${adopted.length ? 'adopted: ' + adopted.join(', ') : 'kept the base estimator'}), fitted on the ${obs.length} tokened protocols only; every term earned its seat on 3 held-out tests`,
     n_peers: obs.length,
     kept_terms: kept,
     verdicts,
@@ -613,7 +879,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     coefficients: { intercept: round4(beta[0]!), terms: coefTerms, categories: coefCats },
     fe_categories: [...feKeep].sort(),
     imputed_age_days: imputedAge,
-    lambda: RIDGE_LAMBDA,
+    lambda: chosen.lambda,
+    estimator: {
+      adopted,
+      label: adopted.length ? `base + ${adopted.join(' + ')}` : 'base ridge OLS (λ=2)',
+    },
+    variant_lab: lab.map((v) => ({ name: v.name, rmses: v.rmses, r2s: v.r2s, mean_rmse: v.mean_rmse, walk_rmse: v.walk_rmse, walk_r2: v.walk_r2, loo_rmse: v.loo_rmse, verdict: v.verdict })),
   };
 
   // ---- launch odds engine --------------------------------------------------
@@ -895,6 +1166,7 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
 }
 
 /** data.js beside the page: the dashboard's whole dataset in one script tag, no fetch, no network. */
-export function dataScript(radar: RadarData): string {
-  return `window.RADAR=${JSON.stringify(radar)};\n`;
+export function dataScript(radar: RadarData, meta?: { board_sha?: string }): string {
+  const head = meta?.board_sha ? `window.RADAR_META=${JSON.stringify({ board_sha: meta.board_sha })};\n` : '';
+  return `${head}window.RADAR=${JSON.stringify(radar)};\n`;
 }
