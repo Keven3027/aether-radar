@@ -324,6 +324,7 @@ interface TestReport {
   rmse_log: number;
   r2_log: number;
   spearman_log: number;
+  interval_hit_pct: number;
   median_ape_pct: number;
 }
 
@@ -392,6 +393,7 @@ function fullReport(fit: Fitted, test: Obs[], name: string, nTrain: number): Tes
     rmse_log: Math.round(Math.sqrt(ssRes / Math.max(test.length, 1)) * 1000) / 1000,
     r2_log: Math.round((ssTot > 0 ? 1 - ssRes / ssTot : 0) * 1000) / 1000,
     spearman_log: spearman(pairs),
+    interval_hit_pct: 0,
     median_ape_pct: Math.round(median(apes) * 1000) / 10,
   };
 }
@@ -886,11 +888,23 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const validations = tests.map((t) => fullReport(fitModel(chosen, t.train, terms, feKeep), t.test, t.name, t.train.length));
 
   // ---- prediction intervals from pooled held-out residuals ----------------
+  // Per fold, the band comes from the TRAIN residuals only and is scored on the
+  // TEST rows: an honest, walk-forward answer to "is the printed range honest?"
   const residuals: number[] = [];
-  for (const t of tests) {
+  tests.forEach((t, i) => {
     const b = fitModel(chosen, t.train, terms, feKeep);
-    for (const o of t.test) residuals.push(o.y - b.predict(o));
-  }
+    const tr: number[] = [];
+    for (const o of t.train) tr.push(o.y - b.predict(o));
+    const tq10 = quantile(tr, 0.1);
+    const tq90 = quantile(tr, 0.9);
+    let hit = 0;
+    for (const o of t.test) {
+      const yhat = b.predict(o);
+      residuals.push(o.y - yhat);
+      if (yhat + tq10 <= o.y && o.y <= yhat + tq90) hit++;
+    }
+    validations[i]!.interval_hit_pct = Math.round((hit / Math.max(t.test.length, 1)) * 1000) / 10;
+  });
   const q10 = quantile(residuals, 0.1);
   const q90 = quantile(residuals, 0.9);
   const sigma = Math.sqrt(residuals.reduce((s, r) => s + r * r, 0) / Math.max(residuals.length, 1));

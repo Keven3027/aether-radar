@@ -129,12 +129,14 @@
     const walk = d.model.validations.find((v) => v.name.startsWith('walk-forward'));
     const best = d.model.validations.filter((v) => !v.name.startsWith('walk-forward'));
     const rho = best.length ? Math.max(...best.map((v) => v.spearman_log)) : 0;
+    const hitsAll = d.model.validations.map((v) => v.interval_hit_pct).filter((x) => Number.isFinite(x));
+    const hitMean = hitsAll.length ? hitsAll.reduce((s, x) => s + x, 0) / hitsAll.length : null;
     const hits = d.rows.filter((r) => r.on_watchlist && r.lane === 'pre').length;
     $('kpis').innerHTML = [
       { lab: 'protocols covered', big: String(d.rows.length), note: 'every snapshot protocol, none dropped', gold: true },
-      { lab: 'lanes', big: `${d.lanes.tokened} / ${d.lanes.pre} / ${d.lanes.excluded}`, note: 'tokened · pre-token · excluded with reason' },
-      { lab: 'held-out rank Spearman ρ', big: rho.toFixed(2), note: `best 80/20 split · walk-forward ρ ${walk ? walk.spearman_log.toFixed(2) : '—'} · the board's claim is an ordering` },
-      { lab: 'median discount', big: pct(d.med_discount_pct), note: 'tokened lane: market vs model fit' },
+      { lab: 'lanes', big: `${d.lanes.tokened} / ${d.lanes.pre} / ${d.lanes.excluded}`, note: 'tokened · pre-token · excluded, each with a reason' },
+      { lab: 'held-out rank Spearman ρ', big: rho.toFixed(2), note: `best split · walk-forward ${walk ? walk.spearman_log.toFixed(2) : '—'} · the claim is an ordering` },
+      { lab: 'is the printed range honest?', big: hitMean === null ? '—' : pct(hitMean, 0), note: `80% band scored walk-forward · per fold ${d.model.validations.map((v) => v.interval_hit_pct.toFixed(0) + '%').join(' / ')} (target 80%)` },
       { lab: 'median launch odds', big: pct(d.median_odds_pct, 0), note: 'pre-token lane, same-category cohorts' },
       { lab: 'watchlist', big: `${d.watchlist_hits}/${d.watchlist_size}`, note: `${hits} pre-token watchlist rows on the board`, gold: true },
     ].map((k) => `<div class="kpi${k.gold ? ' gold' : ''}"><div class="lab">${esc(k.lab)}</div><div class="big">${esc(k.big)}</div><div class="note">${esc(k.note)}</div></div>`).join('');
@@ -146,13 +148,47 @@
     const badges = m.verdicts.map((v) =>
       `<span class="badge ${v.verdict === 'PASS' ? 'pass' : 'drop'}" title="${esc(v.note)}">${esc(v.label)} ${v.verdict === 'PASS' ? '✓ PASS' : '✗ DROP'}<i>${esc(v.note)}</i></span>`
     ).join('');
-    const folds = m.validations.map((v) =>
-      `<span class="fold"><b>${esc(v.name)}</b> train ${v.n_train} / test ${v.n_test} · ρ ${v.spearman_log.toFixed(2)} · RMSE ${v.rmse_log.toFixed(3)} · R² ${v.r2_log.toFixed(3)} · median APE ${v.median_ape_pct}%</span>`
-    ).join('');
+    // the per-fold reports (ρ, band hits, RMSE) live in the KPI cards up top and the method view;
+    // the cover keeps only the term verdicts so the board itself gets the rows.
     $('integrity').innerHTML =
       `<div class="int-lab">every value term is fitted and tested held-out — in-sample fit never votes; the ranking claim is judged by rank Spearman ρ:</div>` +
-      `<div class="badges">${badges}</div>` +
-      `<div class="folds">${folds}</div>`;
+      `<div class="badges">${badges}</div>`;
+  }
+
+  // Protocol accounting: every snapshot protocol falls in exactly one bucket, derived from the
+  // same rules the lanes use — the page's own ledger of the 758, rendered as one stacked bar.
+  function accountingBar() {
+    const d = D();
+    const byReason = new Map();
+    let watch = 0;
+    let preBelow = 0;
+    let tokened = 0;
+    for (const r of d.rows) {
+      if (r.lane === 'tokened') { tokened++; continue; }
+      if (r.lane === 'pre') {
+        if (r.on_watchlist) watch++;
+        else preBelow++;
+        continue;
+      }
+      const key = (r.exclude_reason || 'excluded').replace(/^excluded: /, '').replace(/[$0-9,.M]+/g, '#').replace(/\s+/g, ' ').trim();
+      byReason.set(key, (byReason.get(key) || 0) + 1);
+    }
+    const groups = [
+      { label: 'watchlist · ranked', n: watch, cls: 'a-watch' },
+      { label: 'pre-token below floor · ranked', n: preBelow, cls: 'a-pre' },
+      { label: 'token trades · priced', n: tokened, cls: 'a-tok' },
+      ...[...byReason.entries()].sort((a, b) => b[1] - a[1]).map(([label, n]) => ({ label: `${label} · out`, n, cls: 'a-out' })),
+    ];
+    const total = groups.reduce((s, g) => s + g.n, 0);
+    const bar = groups.map((g) =>
+      `<i class="${g.cls}" style="flex:${g.n}" title="${esc(g.label)}: ${g.n}"></i>`
+    ).join('');
+    const legend = groups.map((g) =>
+      `<span class="aleg"><i class="${g.cls}"></i>${esc(g.label)} <b>${g.n}</b></span>`
+    ).join('');
+    $('accounting').innerHTML =
+      `<div class="int-lab">protocol accounting — all ${total} snapshot protocols in exactly one group (the same rules the lanes use):</div>` +
+      `<div class="abar">${bar}</div><div class="alegwrap">${legend}</div>`;
   }
 
   function renderSelfcheck() {
@@ -171,7 +207,8 @@
     ];
     $('selfcheck').innerHTML =
       `<div class="int-lab">the page checks its own board — live, from the data it renders:</div>` +
-      `<div class="badges">${checks.map((c) => `<span class="badge ${c.ok ? 'pass' : 'drop'}">${c.ok ? '✓' : '✗'} ${esc(c.t)}</span>`).join('')}</div>`;
+      `<div class="badges">${checks.map((c) => `<span class="badge ${c.ok ? 'pass' : 'drop'}">${c.ok ? '✓' : '✗'} ${esc(c.t)}</span>`).join('')}</div>` +
+      `<div class="formula-mini"><b>the value model, in one line:</b> ${esc(D().model.formula.split(' — ')[0])} — fitted on the ${D().model.n_peers} tokened peers only, every term tested held-out</div>`;
   }
 
   // ---------------------------------------------------------------- board
@@ -194,7 +231,18 @@
     { key: 'implied', label: 'Implied value' },
     { key: 'multiple', label: '÷TVL' },
     { key: 'edge', label: 'Edge / odds' },
+    { key: 'net', label: 'Verdict · net / h' },
   ];
+
+  const TIER_LABEL = { watchlist: 'FARM', upside: 'FARM', liquid: 'FARM', standard: 'FARM', off: 'SKIP' };
+
+  function netCell(r) {
+    const v = r.verdict;
+    if (!v || v.tier === 'off') return '<span class="netcell skip">SKIP</span>';
+    if (v.net_per_hour === null || !Number.isFinite(v.net_per_hour)) return `<span class="netcell">${TIER_LABEL[v.tier] || 'FARM'}</span>`;
+    const cls = v.net_per_hour >= 0 ? 'pos' : 'neg';
+    return `<span class="netcell ${cls}" title="${esc(v.tier)} tier · net of gas, fees and opportunity cost"><b>${TIER_LABEL[v.tier] || 'FARM'}</b> ${v.net_per_hour >= 0 ? '+' : '−'}$${Math.abs(v.net_per_hour).toFixed(2)}/h</span>`;
+  }
 
   function edgeCell(r) {
     if (r.lane === 'tokened') return `<span class="disc${r.discount_pct < 0 ? ' neg' : ' pos'}">${signed(r.discount_pct)}%</span>`;
@@ -227,6 +275,7 @@
       key === 'multiple' ? r.multiple :
       key === 'implied' ? r.implied_value_usd :
       key === 'edge' ? (r.lane === 'tokened' ? (r.discount_pct ?? -1e9) : r.lane === 'pre' && r.odds ? r.odds.odds_pct : -2e9) :
+      key === 'net' ? (r.verdict && r.verdict.net_per_hour !== null && Number.isFinite(r.verdict.net_per_hour) ? r.verdict.net_per_hour : -3e9) :
       r.rank;
     rows.sort((a, b) => {
       const va = val(a), vb = val(b);
@@ -264,6 +313,7 @@
         <td class="val">${money(r.implied_value_usd)}${rangeBar(r)}</td>
         <td class="num"><span class="mult${r.multiple >= 0.3 ? ' hot' : ''}">${r.multiple.toFixed(2)}×</span></td>
         <td class="edgecell">${edgeCell(r)}</td>
+        <td class="netcell-td">${netCell(r)}</td>
       </tr>`;
     }).join('');
     $('thead').innerHTML = `<table class="board head"><thead><tr>${head}</tr></thead></table>`;
@@ -501,6 +551,7 @@
     const folds = m.validations.map((v) => `
       <div class="fold"><b>${esc(v.name)}</b><br>train ${v.n_train} / test ${v.n_test}<br>
       <span class="big">${v.spearman_log.toFixed(2)}</span> held-out rank Spearman ρ<br>
+      80% band hits ${v.interval_hit_pct.toFixed(0)}% on held-out rows<br>
       log R² ${v.r2_log.toFixed(3)} · RMSE ${v.rmse_log.toFixed(3)} log-$/unit · median APE ${v.median_ape_pct}%</div>`).join('');
     const coefs = m.coefficients;
     const cats = Object.entries(coefs.categories).map(([c, v]) => `<span class="coef">${esc(c)} ${v >= 0 ? '+' : ''}${v}</span>`).join('');
@@ -564,6 +615,7 @@
       { key: 'implied', label: 'sort: implied value' },
       { key: 'multiple', label: 'sort: implied ÷ TVL' },
       { key: 'edge', label: 'sort: discount / odds' },
+      { key: 'net', label: 'sort: net $ / hour' },
       { key: 'age', label: 'sort: age' },
       { key: 'change', label: 'sort: 7d growth' },
       { key: 'name', label: 'sort: name' },
@@ -600,6 +652,7 @@
     renderKpis();
     renderIntegrity();
     renderSelfcheck();
+    accountingBar();
     renderTabs();
     fillFilters();
     wireControls();

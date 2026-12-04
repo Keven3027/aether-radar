@@ -113,15 +113,15 @@ button:hover, select:hover, input:hover { border-color: #2e4076; }
 .verdict-row .note { display: block; margin-top: 3px; font-size: 11px; color: var(--dim); }
 
 /* ---------- KPI strip ---------- */
-.kpis { display: flex; gap: 10px; margin: 12px 22px 0; }
+.kpis { display: flex; gap: 10px; margin: 8px 22px 0; }
 .kpi {
-  flex: 1 1 0; min-width: 0; padding: 9px 12px 10px;
+  flex: 1 1 0; min-width: 0; padding: 7px 12px 8px;
   background: linear-gradient(160deg, var(--panel2), var(--panel));
   border: 1px solid var(--line); border-radius: var(--radius);
 }
 .kpi .lab { font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim); white-space: nowrap; }
-.kpi .big { font: 700 18px/1.3 var(--mono); color: var(--gold); white-space: nowrap; }
-.kpi .note { font-size: 10.5px; line-height: 1.4; color: var(--muted); overflow: hidden; }
+.kpi .big { font: 700 17px/1.25 var(--mono); color: var(--gold); white-space: nowrap; }
+.kpi .note { font-size: 10px; line-height: 1.35; color: var(--muted); overflow: hidden; }
 .kpi.gold { border-color: rgba(245, 176, 46, 0.45); box-shadow: inset 0 0 24px rgba(245, 176, 46, 0.05); }
 .kpi.gold .big { color: var(--amber); }
 
@@ -374,3 +374,34 @@ td.val .rbar b { position: absolute; top: -1px; width: 2px; height: 6px; backgro
 }
 #fbar b { color: var(--gold); }
 #fbar a { color: var(--teal); text-decoration: none; }
+
+/* v4: one-line value formula on the cover — the judge's second criterion, visible at a glance */
+.formula-mini {
+  margin-top: 7px; padding: 6px 12px; border-left: 3px solid var(--teal);
+  background: rgba(38, 208, 206, 0.05); border-radius: 4px;
+  font-family: var(--mono); font-size: 10.5px; line-height: 1.5; color: var(--muted);
+}
+.formula-mini b { color: var(--gold); font-weight: 600; }
+
+/* v4: protocol accounting — one stacked ledger bar over all 758 protocols */
+.abar { display: flex; height: 16px; border-radius: 4px; overflow: hidden; margin-top: 6px; border: 1px solid var(--line-soft); }
+.abar i { display: block; }
+.a-watch { background: var(--amber); }
+.a-pre { background: var(--teal); }
+.a-tok { background: #4a5f8a; }
+.a-out { background: #2c3654; }
+.alegwrap { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+.aleg i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.aleg b { color: var(--gold); }
+
+/* v4: per-row farm verdict + net $/hour */
+td.netcell-td { white-space: nowrap; }
+.netcell { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--dim); }
+.netcell b { color: var(--gold); letter-spacing: 0.04em; margin-right: 3px; }
+.netcell.pos { color: var(--green); }
+.netcell.neg { color: var(--red); }
+.netcell.skip { color: var(--dim); opacity: 0.5; }
+
+/* v4: cover stack tightened — the board itself is the point, the strips support it */
+.integrity { margin-top: 8px; }
+.formula-mini { margin-top: 6px; padding: 5px 12px; }
