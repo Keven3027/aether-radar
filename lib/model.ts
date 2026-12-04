@@ -1,4 +1,4 @@
-// Aether Radar v3 — the valuation engine behind the board.
+// Aether Radar v4 — the valuation engine behind the board.
 //
 // Everything is derived from the sealed snapshot alone; no protocol name is special-cased.
 //
@@ -41,8 +41,8 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'aether-reg-3';
-export const VERSION_LABEL = 'Aether category-stratified regression v3';
+export const MODEL_VERSION = 'aether-reg-4';
+export const VERSION_LABEL = 'Aether category-stratified regression v4';
 
 const DAY_MS = 86_400_000;
 const RIDGE_LAMBDA = 2;
@@ -323,6 +323,7 @@ interface TestReport {
   n_test: number;
   rmse_log: number;
   r2_log: number;
+  spearman_log: number;
   median_ape_pct: number;
 }
 
@@ -336,16 +337,53 @@ function scoreOnTest(fit: Fitted, test: Obs[]): number | null {
   return Math.sqrt(ss / test.length);
 }
 
+/** Rank Spearman of the fit on a held-out test — the board is a ranking, so rank correlation is
+ * the honest headline: it ignores the scale of the errors and asks whether the order is right. */
+function spearman(pairs: Array<{ x: number; y: number }>): number {
+  const n = pairs.length;
+  if (n < 2) return 0;
+  const rank = (key: (p: { x: number; y: number }) => number) => {
+    const order = pairs.map((p, i) => ({ i, v: key(p) })).sort((a, b) => a.v - b.v || a.i - b.i);
+    const r = new Array<number>(n);
+    let i = 0;
+    while (i < order.length) {
+      let j = i;
+      while (j + 1 < order.length && order[j + 1]!.v === order[i]!.v) j++; // ties share the mean rank
+      const mean = (i + j) / 2 + 1;
+      for (let k = i; k <= j; k++) r[order[k]!.i] = mean;
+      i = j + 1;
+    }
+    return r;
+  };
+  const rx = rank((p) => p.x);
+  const ry = rank((p) => p.y);
+  const mx = rx.reduce((s, v) => s + v, 0) / n;
+  const my = ry.reduce((s, v) => s + v, 0) / n;
+  let num = 0;
+  let dx = 0;
+  let dy = 0;
+  for (let i = 0; i < n; i++) {
+    const a = rx[i]! - mx;
+    const b = ry[i]! - my;
+    num += a * b;
+    dx += a * a;
+    dy += b * b;
+  }
+  return Math.round((num / Math.sqrt(Math.max(dx * dy, 1e-12))) * 1000) / 1000;
+}
+
 function fullReport(fit: Fitted, test: Obs[], name: string, nTrain: number): TestReport {
   let ssRes = 0;
   let ssTot = 0;
   const apes: number[] = [];
   const ybar = test.reduce((s, o) => s + o.y, 0) / test.length;
+  const pairs: Array<{ x: number; y: number }> = [];
   for (const o of test) {
     const yhat = fit.predict(o);
     ssRes += (o.y - yhat) ** 2;
     ssTot += (o.y - ybar) ** 2;
     apes.push(Math.abs(Math.exp(yhat) - o.mcap) / o.mcap);
+    pairs.push({ x: yhat, y: o.y });
   }
   return {
     name,
@@ -353,6 +391,7 @@ function fullReport(fit: Fitted, test: Obs[], name: string, nTrain: number): Tes
     n_test: test.length,
     rmse_log: Math.round(Math.sqrt(ssRes / Math.max(test.length, 1)) * 1000) / 1000,
     r2_log: Math.round((ssTot > 0 ? 1 - ssRes / ssTot : 0) * 1000) / 1000,
+    spearman_log: spearman(pairs),
     median_ape_pct: Math.round(median(apes) * 1000) / 10,
   };
 }

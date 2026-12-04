@@ -364,3 +364,13 @@ td.val .rbar b { position: absolute; top: -1px; width: 2px; height: 6px; backgro
 .labtable tr.labbase td:first-child { border-left: 3px solid var(--teal); color: var(--muted); }
 .labtable td.labverdict { text-align: left; font-family: inherit; font-size: 10px; color: var(--dim); }
 .labtable tr.adopted td.labverdict { color: var(--green); }
+
+/* v4: the filtered-view breadcrumb (a pre-set, data-driven filter the reader can undo) */
+#fbar {
+  margin: 0 0 10px; padding: 7px 14px; border: 1px solid rgba(245, 176, 46, 0.4);
+  border-left: 3px solid var(--amber); border-radius: 6px;
+  background: rgba(245, 176, 46, 0.07); color: var(--muted);
+  font-family: var(--mono); font-size: 11px; letter-spacing: 0.04em;
+}
+#fbar b { color: var(--gold); }
+#fbar a { color: var(--teal); text-decoration: none; }

@@ -55,6 +55,7 @@
   // ---------------------------------------------------------------- views / hash routing
   function showView(name) {
     state.view = name;
+    clearFilteredBar();
     $('cover').hidden = name !== 'cover';
     $('oddsview').hidden = name !== 'odds';
     $('method').hidden = name !== 'method';
@@ -74,8 +75,50 @@
     }
     if (k === 'odds') showView('odds');
     else if (k === 'method') showView('method');
+    else if (k === 'filtered') applyFiltered();
     else showView('cover');
     return null;
+  }
+
+  // The filtered view: a pre-set, data-driven filter — the pre-token lane on the chain with the
+  // most pre-token rows, sorted by launch odds — so a reader sees the filters working, not a
+  // hand-picked list. Everything shown is still derived from the same snapshot.
+  function applyFiltered() {
+    showView('cover');
+    const d = D();
+    const counts = new Map();
+    for (const r of d.rows) {
+      if (r.lane !== 'pre') continue;
+      for (const c of r.chains) counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    let chain = '';
+    let best = 0;
+    for (const [c, n] of counts) if (n > best) { best = n; chain = c; }
+    state.tab = 'pre';
+    state.chain = chain;
+    state.cat = '';
+    state.q = '';
+    state.sort = { key: 'edge', dir: -1 };
+    const fc = $('f-chain');
+    if (fc) fc.value = chain;
+    const fs = $('f-sort');
+    if (fs) fs.value = 'edge';
+    const fq = $('f-q');
+    if (fq) fq.value = '';
+    renderTabs();
+    renderBoard();
+    let bar = document.getElementById('fbar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'fbar';
+      $('controls').before(bar);
+    }
+    bar.innerHTML = `FILTERED VIEW — lane: <b>pre-token</b> · chain: <b>${esc(chain)}</b> (${best} rows) · sort: <b>launch odds, high → low</b> · every control above still works — <a href="#cover">reset to the full board</a>`;
+  }
+
+  function clearFilteredBar() {
+    const bar = document.getElementById('fbar');
+    if (bar) bar.remove();
   }
 
   window.addEventListener('hashchange', () => { const s = applyHash(); if (!s && state.selected) closeDetail(); });
@@ -85,12 +128,12 @@
     const d = D();
     const walk = d.model.validations.find((v) => v.name.startsWith('walk-forward'));
     const best = d.model.validations.filter((v) => !v.name.startsWith('walk-forward'));
-    const r2 = best.length ? Math.max(...best.map((v) => v.r2_log)) : d.model.in_sample.r2_log;
+    const rho = best.length ? Math.max(...best.map((v) => v.spearman_log)) : 0;
     const hits = d.rows.filter((r) => r.on_watchlist && r.lane === 'pre').length;
     $('kpis').innerHTML = [
       { lab: 'protocols covered', big: String(d.rows.length), note: 'every snapshot protocol, none dropped', gold: true },
       { lab: 'lanes', big: `${d.lanes.tokened} / ${d.lanes.pre} / ${d.lanes.excluded}`, note: 'tokened · pre-token · excluded with reason' },
-      { lab: 'held-out log R²', big: r2.toFixed(3), note: `best 80/20 split · walk-forward ${walk ? walk.r2_log.toFixed(3) : '—'} · ${d.model.n_peers} peers` },
+      { lab: 'held-out rank Spearman ρ', big: rho.toFixed(2), note: `best 80/20 split · walk-forward ρ ${walk ? walk.spearman_log.toFixed(2) : '—'} · the board's claim is an ordering` },
       { lab: 'median discount', big: pct(d.med_discount_pct), note: 'tokened lane: market vs model fit' },
       { lab: 'median launch odds', big: pct(d.median_odds_pct, 0), note: 'pre-token lane, same-category cohorts' },
       { lab: 'watchlist', big: `${d.watchlist_hits}/${d.watchlist_size}`, note: `${hits} pre-token watchlist rows on the board`, gold: true },
@@ -104,10 +147,10 @@
       `<span class="badge ${v.verdict === 'PASS' ? 'pass' : 'drop'}" title="${esc(v.note)}">${esc(v.label)} ${v.verdict === 'PASS' ? '✓ PASS' : '✗ DROP'}<i>${esc(v.note)}</i></span>`
     ).join('');
     const folds = m.validations.map((v) =>
-      `<span class="fold"><b>${esc(v.name)}</b> train ${v.n_train} / test ${v.n_test} · RMSE ${v.rmse_log.toFixed(3)} · R² ${v.r2_log.toFixed(3)} · median APE ${v.median_ape_pct}%</span>`
+      `<span class="fold"><b>${esc(v.name)}</b> train ${v.n_train} / test ${v.n_test} · ρ ${v.spearman_log.toFixed(2)} · RMSE ${v.rmse_log.toFixed(3)} · R² ${v.r2_log.toFixed(3)} · median APE ${v.median_ape_pct}%</span>`
     ).join('');
     $('integrity').innerHTML =
-      `<div class="int-lab">every term earns its seat on 3 held-out tests — in-sample fit never votes:</div>` +
+      `<div class="int-lab">every value term is fitted and tested held-out — in-sample fit never votes; the ranking claim is judged by rank Spearman ρ:</div>` +
       `<div class="badges">${badges}</div>` +
       `<div class="folds">${folds}</div>`;
   }
@@ -457,8 +500,8 @@
       </div>`).join('');
     const folds = m.validations.map((v) => `
       <div class="fold"><b>${esc(v.name)}</b><br>train ${v.n_train} / test ${v.n_test}<br>
-      <span class="big">${v.r2_log.toFixed(3)}</span> held-out log R²<br>
-      RMSE ${v.rmse_log.toFixed(3)} log-$/unit · median APE ${v.median_ape_pct}%</div>`).join('');
+      <span class="big">${v.spearman_log.toFixed(2)}</span> held-out rank Spearman ρ<br>
+      log R² ${v.r2_log.toFixed(3)} · RMSE ${v.rmse_log.toFixed(3)} log-$/unit · median APE ${v.median_ape_pct}%</div>`).join('');
     const coefs = m.coefficients;
     const cats = Object.entries(coefs.categories).map(([c, v]) => `<span class="coef">${esc(c)} ${v >= 0 ? '+' : ''}${v}</span>`).join('');
     // v3 variant lab: one row per estimator variant, the honest numbers, adopted or rejected.
@@ -543,6 +586,7 @@
       state.tab = 'all';
       $('f-q').value = '';
       ['f-chain', 'f-cat', 'f-sort'].forEach((id) => { $(id).value = id === 'f-sort' ? 'rank' : ''; });
+      clearFilteredBar();
       renderTabs(); renderBoard();
     });
     $('btn-method').addEventListener('click', (e) => { e.preventDefault(); showView('method'); });

@@ -28,7 +28,7 @@ const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 const SHOTS = [
   { name: '1-cover.png', hash: '#cover' },
   { name: '2-detail.png', hash: '#detail=gate' },
-  { name: '3-launch-odds.png', hash: '#odds' },
+  { name: '3-filtered.png', hash: '#filtered' },
 ];
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -104,6 +104,12 @@ function findBrowser(): string | null {
 function renderShots(): string[] {
   const browser = findBrowser();
   if (!browser || flag('no-shots', '') === '1') return [];
+  // the output screenshots dir must hold exactly this run's images: drop anything stale first
+  for (const name of readdirSync(outShots)) {
+    if (name.endsWith('.png') || name.endsWith('.jpg') || name.endsWith('.jpeg')) {
+      try { unlinkSync(join(outShots, name)); } catch { /* already gone */ }
+    }
+  }
   const names: string[] = [];
   for (const shot of SHOTS) {
     const target = join(outShots, shot.name);
