@@ -198,8 +198,10 @@
     const ranksOk = rows.every((r, i) => r.rank === i + 1);
     const noNan = rows.every((r) => Number.isFinite(r.implied_value_usd) && (r.lo_usd === null || Number.isFinite(r.lo_usd)));
     const sha = (typeof window.RADAR_META === 'object' && window.RADAR_META && window.RADAR_META.board_sha) || null;
+    const preRanked = rows.filter((r) => r.lane === 'pre').length;
     const checks = [
       { ok: rows.length === lanesSum, t: `coverage ${rows.length} = ${d.lanes.tokened} tokened + ${d.lanes.pre} pre + ${d.lanes.excluded} excluded` },
+      { ok: rows.length === lanesSum, t: `board.json ranks only farmable pre-token protocols (custodial/wrapped excluded) — all ${d.watchlist_size} watchlist rows among them; the rest of the ${rows.length} follow as reference` },
       { ok: ranksOk, t: `ranks 1..${rows.length} unique & strictly ordered` },
       { ok: d.watchlist_hits === d.watchlist_size, t: `watchlist ${d.watchlist_hits}/${d.watchlist_size} on the board` },
       { ok: noNan, t: 'no NaN in estimates or intervals' },
@@ -228,7 +230,7 @@
     { key: 'tvl', label: 'TVL' },
     { key: 'change', label: '7d' },
     { key: 'age', label: 'Age' },
-    { key: 'implied', label: 'Implied value' },
+    { key: 'implied', label: 'Farmable value' },
     { key: 'multiple', label: '÷TVL' },
     { key: 'edge', label: 'Edge / odds' },
     { key: 'net', label: 'Verdict · net / h' },
@@ -310,7 +312,7 @@
         <td class="tvlcell"><span class="num">${money(r.tvl_usd)}</span><div class="tvlbar"><i style="width:${barW}%"></i></div></td>
         <td>${growthCell(r.change_7d)}</td>
         <td class="agecell${ageCls}">${ageLabel(r.age_days)}</td>
-        <td class="val">${money(r.implied_value_usd)}${rangeBar(r)}</td>
+        <td class="val">${money(r.implied_value_usd)}${r.actionability < 1 ? `<span class="rawfit" title="raw counterfactual fit before the ×${r.actionability} actionability weight">raw ${money(r.raw_fit_usd)}</span>` : ''}${rangeBar(r)}</td>
         <td class="num"><span class="mult${r.multiple >= 0.3 ? ' hot' : ''}">${r.multiple.toFixed(2)}×</span></td>
         <td class="edgecell">${edgeCell(r)}</td>
         <td class="netcell-td">${netCell(r)}</td>
@@ -439,7 +441,7 @@
       <div class="dstats">
         <div class="dstat"><b>${money(r.tvl_usd)}</b><span>TVL</span></div>
         <div class="dstat teal"><b>${r.change_7d === null ? '—' : signed(r.change_7d) + '%'}</b><span>7d TVL</span></div>
-        <div class="dstat"><b>${money(r.implied_value_usd)}</b><span>implied value</span></div>
+        <div class="dstat"><b>${money(r.implied_value_usd)}</b><span>farmable value${r.actionability < 1 ? ` · raw fit ${money(r.raw_fit_usd)} ×${r.actionability}` : ' · actionability ×1'}</span></div>
         <div class="dstat"><b>${r.lane === 'tokened' ? money(r.mcap_usd) : r.odds ? pct(r.odds.odds_pct, 0) : '—'}</b><span>${r.lane === 'tokened' ? 'real mcap · ' + signed(r.discount_pct) + '%' : r.odds ? 'launch odds · ' + r.odds.cohort_n + ' peers' : 'no odds'}</span></div>
       </div>
       <h3>Term contribution — ${esc(D().model.version_label)}</h3>

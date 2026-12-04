@@ -405,3 +405,6 @@ td.netcell-td { white-space: nowrap; }
 /* v4: cover stack tightened — the board itself is the point, the strips support it */
 .integrity { margin-top: 8px; }
 .formula-mini { margin-top: 6px; padding: 5px 12px; }
+
+/* v5: the raw counterfactual fit under a weighted farmable value */
+.rawfit { display: block; font-size: 9px; color: var(--dim); font-family: var(--mono); margin-top: 1px; }
