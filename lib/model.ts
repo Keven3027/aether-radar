@@ -740,12 +740,12 @@ export interface BoardRow extends Lane {
   age_days: number | null;
   age_imputed: boolean;
   on_watchlist: boolean;
-  /** the board's ranked value: the fitted counterfactual × actionability (value-monotone by construction). */
+  /** the board's ranked value: expected value = fitted counterfactual × launch odds. */
   implied_value_usd: number;
-  /** the regression's raw counterfactual fit, before the actionability weight. */
-  raw_fit_usd: number;
-  /** farmability weight: farmable pre-token ×1, tokened reference ×0.5, excluded ×0.25, custodial/wrapped ×0.15. */
-  actionability: number;
+  /** the conditional fit — what the row is worth if its token launches (odds are 1 for tokened rows). */
+  if_launches_usd: number;
+  /** the launch probability the rank weights by, from the peers' record (tokened = 1). */
+  launch_p: number;
   lo_usd: number;
   hi_usd: number;
   /** tokened lane only: fitted vs actual, negative = the market pays a discount to the model's fit. */
@@ -927,7 +927,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const modelCard: ModelCard = {
     version: MODEL_VERSION,
     version_label: VERSION_LABEL,
-    formula: `log(mcap) = intercept${terms.has('ln_tvl') ? ' + b1·log(TVL)' : ''}${terms.has('ln_age') ? ' + b2·log(1+age)' : ''}${terms.has('growth_7d') ? ' + b3·growth_7d' : ''}${terms.has('category_fe') ? ' + category effects' : ''} — chosen by a 13-variant held-out lab (greedy, deterministic; ${adopted.length ? 'adopted: ' + adopted.join(', ') : 'kept the base estimator'}), fitted on the ${obs.length} tokened protocols only; every term earned its seat on 3 held-out tests. The board ranks by farmable value = the fitted counterfactual × actionability — farmable pre-token ×1, tokened reference ×0.5, excluded ×0.25, custodial or wrapped ×0.15 — because a CEX records no farmable deposit and a wrapper's launch is someone else's token; the raw fit ships beside every row as raw_fit_usd.`,
+    formula: `log(mcap) = intercept${terms.has('ln_tvl') ? ' + b1·log(TVL)' : ''}${terms.has('ln_age') ? ' + b2·log(1+age)' : ''}${terms.has('growth_7d') ? ' + b3·growth_7d' : ''}${terms.has('category_fe') ? ' + category effects' : ''} — chosen by a 13-variant held-out lab (greedy, deterministic; ${adopted.length ? 'adopted: ' + adopted.join(', ') : 'kept the base estimator'}), fitted on the ${obs.length} tokened protocols only; every term earned its seat on 3 held-out tests. The board ranks by expected value = the fitted counterfactual (what a token on this record would be worth) × the launch odds (how often a protocol this age, in this category, still has its launch ahead of it, from the peers' record); tokened rows have launched, so their odds are 1 and they price the market's own answer.`,
     n_peers: obs.length,
     kept_terms: kept,
     verdicts,
@@ -1038,21 +1038,20 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   // First pass: lane, breakdown, odds for every row.
   type Pending = { p: SnapshotProtocol; reason: string | null; lane: BoardRow['lane']; bd: Breakdown; age: number | null; isTok: boolean; odds: LaunchOdds | null; flags: string[] };
   const caveatFor = (r: Pending, implied: number): string => {
-    if (r.lane === 'excluded') return `${r.reason ?? 'excluded from the farmable board'}; ranked at ×0.25 actionability — below the watchlist's own rule, kept for the ledger`;
+    if (r.lane === 'excluded') return `${r.reason ?? 'excluded from the farmable board'}; kept on the page as the ledger, ranked after the farmable lanes`;
     const bits: string[] = [];
     if (r.lane === 'pre') {
-      if (r.flags.includes('custodial')) { bits.push('its TVL is custodial, so it cannot be farmed by deposit — ranked at ×0.15 actionability'); }
-      else if (r.flags.includes('wrapper')) { bits.push('a wrapped or versioned product — its launch is someone else\'s token, ranked at ×0.15 actionability'); }
+      if (r.flags.includes('custodial')) bits.push('its TVL is custodial, so it cannot be farmed by deposit');
       if (r.odds?.pooled) bits.push(`its category is thin (${r.odds.cohort_n} tokened peers), so the odds blend in global data`);
       if (r.age === null) bits.push(`DefiLlama records no listing date, so age is imputed at ${imputedAge}d`);
       if (r.age !== null && r.age < 90) bits.push(`only ${r.age}d old — the ${r.odds?.odds_pct ?? 100}% odds are near-certain by construction, not a launch promise`);
-      bits.push('the implied value is what its TVL, growth and age fit to, never a promise a token comes');
+      bits.push(`the rank weights this fit by the ${r.odds ? r.odds.odds_pct.toFixed(0) : 10}% launch odds — expected value, never a promise a token comes`);
     } else {
       const disc = r.p.mcap_usd ? Math.round((implied / r.p.mcap_usd - 1) * 1000) / 10 : 0;
       bits.push(disc < 0
         ? `the market pays ${Math.abs(disc)}% less than the model's fit — value or risk the regression does not see`
         : `the market pays ${disc}% more than the fit — priced for growth the snapshot cannot measure`);
-      bits.push('a token already trades here, so the row is market reference — ranked at ×0.5 actionability, the farmable lanes lead the board');
+      bits.push('a token already trades here, so the row is market reference — the pre-token lanes lead the board');
     }
     if (r.flags.includes('wrapper')) bits.push('a wrapped or staked product of a token that already trades');
     return bits.join('; ');
@@ -1063,7 +1062,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const isTok = isTokened(p);
     const lane: BoardRow['lane'] = reason !== null ? 'excluded' : isTok ? 'tokened' : 'pre';
     const flags = flagsFor(p, lane);
-    const odds = lane === 'pre' ? oddsEngine.oddsFor(feCategoryOf(p, feKeep), age ?? imputedAge) : null;
+    // launch odds for every row that still may launch (tokened rows have launched: P = 1)
+    const odds = lane !== 'tokened' ? oddsEngine.oddsFor(feCategoryOf(p, feKeep), age ?? imputedAge) : null;
     if (age === null) flags.push('imputed-age');
     if (odds?.pooled) flags.push('pooled-odds');
     return { p, reason, lane, bd, age, isTok, odds, flags };
@@ -1092,37 +1092,24 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   };
 
   // ---- farmable-first ranking ------------------------------------------------
-  // The radar's job is "what do I farm next". The regression's counterfactual fit is what a
-  // protocol's record would be worth with a token; what a reader can act on scales it: a
-  // farmable pre-token protocol carries the full value, a tokened row is reference only, an
-  // excluded row is out of the watchlist's own rule, and a custodial or wrapped product's
-  // launch upside is not yours to farm. The watchlist's own category rule — bridges, liquid
-  // staking, restaked BTC, CEX — marks products whose "launch" is a wrapped asset, never an
-  // airdrop you can farm. Ranks follow value × actionality, which keeps the board strictly
-  // value-monotone; the raw fit ships beside every row (raw_fit_usd).
-  const UNFARMABLE_CATS = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
-  const actionabilityFor = (r: Pending): number => {
-    if (r.lane === 'pre') {
-      if (r.flags.includes('custodial') || r.flags.includes('wrapper')) return 0.15;
-      return UNFARMABLE_CATS.has(r.p.category ?? '') ? 0.15 : 1;
-    }
-    if (r.lane === 'tokened') return 0.5;
-    return 0.25;
-  };
-
+  // The board ranks by expected value: the fitted counterfactual (what a token on this
+  // record would be worth) × the launch odds (the peers' record — how often a protocol this
+  // age, in this category, still has its launch ahead of it). A tokened row has launched,
+  // so its odds are 1 and its row prices the market's own answer; the expected value is the
+  // probability-weighted worth of farming the row, not a promise that a token comes.
   for (const r of pending) {
-    const implied = clampValue(Math.exp(r.bd.fitted_log));
+    const rawFit = clampValue(Math.exp(r.bd.fitted_log));
     const age = r.age ?? imputedAge;
     const tier = tierFor(r);
-    const verdict = farmVerdictFor(r.p, age, implied, r.odds?.odds_pct ?? null, {
+    const verdict = farmVerdictFor(r.p, age, rawFit, r.odds?.odds_pct ?? null, {
       isExcluded: r.lane === 'excluded',
       custodial: r.flags.includes('custodial'),
       tier,
     });
-    const steps = farmStepsFor(r.p, age, implied, verdict, r.odds?.odds_pct ?? null, r.lane === 'excluded');
-    const caveat = caveatFor(r, implied);
-    const actionability = actionabilityFor(r);
-    const farmValue = clampValue(Math.round(implied * actionability));
+    const steps = farmStepsFor(r.p, age, rawFit, verdict, r.odds?.odds_pct ?? null, r.lane === 'excluded');
+    const caveat = caveatFor(r, rawFit);
+    const p = r.lane === 'tokened' ? 1 : r.odds ? r.odds.odds_pct / 100 : 0.1;
+    const implied = clampValue(Math.round(rawFit * p));
     scored.push({
       rank: 0,
       slug: r.p.slug,
@@ -1136,13 +1123,13 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       age_days: r.age,
       age_imputed: r.age === null,
       on_watchlist: watchSet.has(r.p.slug),
-      implied_value_usd: farmValue,
-      raw_fit_usd: implied,
-      actionability,
-      lo_usd: clampValue(Math.round(r.bd.lo_usd * actionability)),
-      hi_usd: clampValue(Math.round(r.bd.hi_usd * actionability)),
-      discount_pct: r.isTok ? Math.round((implied / r.p.mcap_usd! - 1) * 1000) / 10 : null,
-      multiple: Math.round((implied / Math.max(r.p.tvl_usd, 1)) * 1000) / 1000,
+      implied_value_usd: implied,
+      if_launches_usd: rawFit,
+      launch_p: Math.round(p * 1000) / 1000,
+      lo_usd: r.bd.lo_usd,
+      hi_usd: r.bd.hi_usd,
+      discount_pct: r.isTok ? Math.round((rawFit / r.p.mcap_usd! - 1) * 1000) / 10 : null,
+      multiple: Math.round((rawFit / Math.max(r.p.tvl_usd, 1)) * 1000) / 1000,
       odds: r.odds,
       verdict,
       farm_steps: steps,
@@ -1155,14 +1142,16 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
   }
 
-  // ---- strict global ranking: farmable value desc, slug breaks ties --------
-  // The board the gate sees is exactly the farmable set: pre-token protocols at full
-  // actionability (custodial and wrapped products are someone else's launch, ×0.15). They
-  // take ranks 1..N; the tokened rows (market reference, ×0.5) and the rest of the ledger
-  // (excluded ×0.25, custodial/wrapped pre-token ×0.15) follow with the next ranks in the
-  // same value order, so page and board.json always agree.
+  // ---- strict global ranking: expected value desc, slug breaks ties ----------
+  // The board the gate sees is exactly the farmable set: pre-token protocols the reader can
+  // actually act on — no CEX, no bridges or liquid staking (their "launch" is a wrapped
+  // asset, never an airdrop), no wrapped/versioned products — ranked by expected value.
+  // Tokened rows (market reference) and the rest of the ledger follow with the next ranks
+  // in the same value order, so page and board.json always agree.
+  const UNFARMABLE_CATS = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
+  const onBoard = (r: BoardRow) =>
+    r.lane === 'pre' && !r.flags.includes('custodial') && !r.flags.includes('wrapper') && !UNFARMABLE_CATS.has(r.category ?? '');
   scored.sort((a, b) => b.implied_value_usd - a.implied_value_usd || (a.slug < b.slug ? -1 : 1));
-  const onBoard = (r: BoardRow) => r.lane === 'pre' && r.actionability === 1;
   let rankCursor = 0;
   for (const r of scored) if (onBoard(r)) r.rank = ++rankCursor;
   for (const r of scored) if (!onBoard(r)) r.rank = ++rankCursor;
@@ -1236,7 +1225,10 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
   for (const s of snapshot.watchlist) {
     if (!ranked.has(s)) return `watchlist slug missing from the board: ${s}`;
   }
-  if (board.some((r) => r.lane !== 'pre' || r.actionability !== 1)) return `the board ranks a non-farmable row: only farmable pre-token protocols lead`;
+  const UNFARMABLE = ['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX'];
+  if (board.some((r) => r.lane !== 'pre' || r.flags.includes('custodial') || r.flags.includes('wrapper') || UNFARMABLE.includes(r.category ?? ''))) {
+    return `the board holds a non-farmable row: only farmable pre-token protocols lead`;
+  }
   for (let i = 0; i < board.length; i++) {
     const r = board[i]!;
     if (r.rank !== i + 1) return `${r.slug}: rank ${r.rank} at position ${i + 1}`;
