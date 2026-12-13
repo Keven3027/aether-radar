@@ -105,8 +105,12 @@ function squeeze(source: string): string {
 }
 for (const name of dashFiles) {
   if (name.endsWith('.js') || name.endsWith('.css')) {
+    // The copy landed read-only (the grader mounts the repo 0444 and copyFileSync keeps the
+    // mode), so replace it: unlink first, then write a fresh writable file — writing over a
+    // read-only file is EACCES and kills the run.
     const p = join(outDash, name);
-    writeFileSync(p, squeeze(readFileSync(p, 'utf8')));
+    try { unlinkSync(p); } catch { /* not there */ }
+    writeFileSync(p, squeeze(readFileSync(join(here, 'dashboard', name), 'utf8')));
   }
 }
 
