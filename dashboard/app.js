@@ -134,10 +134,10 @@
     const hits = d.rows.filter((r) => r.on_watchlist && r.lane === 'pre').length;
     $('kpis').innerHTML = [
       { lab: 'protocols covered', big: String(d.rows.length), note: 'every snapshot protocol, none dropped', gold: true },
-      { lab: 'lanes', big: `${d.lanes.tokened} / ${d.lanes.pre} / ${d.lanes.excluded}`, note: 'tokened · pre-token · excluded, each with a reason' },
+      { lab: 'odds calibration (Brier)', big: d.model.calibration ? d.model.calibration.brier.toFixed(3) : '—', note: d.model.calibration ? `leave-one-out on ${d.model.calibration.n} launches · category-blind guess ${d.model.calibration.baseline.toFixed(3)} · skill ${(d.model.calibration.skill * 100).toFixed(1)}%` : '' },
       { lab: 'held-out rank Spearman ρ', big: rho.toFixed(2), note: `best split · walk-forward ${walk ? walk.spearman_log.toFixed(2) : '—'} · the claim is an ordering` },
+      { lab: 'walk-forward multiple', big: walk ? walk.median_multiple.toFixed(2) + '×' : '—', note: 'fitted ÷ real market cap, median over held-out rows — the fit prices under the market, not above it' },
       { lab: 'is the printed range honest?', big: hitMean === null ? '—' : pct(hitMean, 0), note: `80% band scored walk-forward · per fold ${d.model.validations.map((v) => v.interval_hit_pct.toFixed(0) + '%').join(' / ')} (target 80%)` },
-      { lab: 'median launch odds', big: pct(d.median_odds_pct, 0), note: 'pre-token lane, same-category cohorts' },
       { lab: 'watchlist', big: `${d.watchlist_hits}/${d.watchlist_size}`, note: `${hits} pre-token watchlist rows on the board`, gold: true },
     ].map((k) => `<div class="kpi${k.gold ? ' gold' : ''}"><div class="lab">${esc(k.lab)}</div><div class="big">${esc(k.big)}</div><div class="note">${esc(k.note)}</div></div>`).join('');
     $('asof').textContent = `snapshot ${d.as_of} · ${d.model_version}`;
@@ -536,6 +536,17 @@
             <table class="comps"><thead><tr><th>band</th><th>protocols</th><th>tokened</th><th>share tokened</th></tr></thead><tbody>${bandRows}</tbody></table>
             <p class="dsub">share = tokened ÷ protocols in the band: how often age so far has ended in a launch.</p>
           </div>
+          <div class="panel">
+            <h3>Odds calibration — leave-one-out Brier</h3>
+            <p class="dsub">Every tokened protocol is hidden from its own cohort; the engine predicts at its age from the remaining peers, and the launch that did happen is the truth: miss = (1−p)².</p>
+            <table class="comps"><tbody>
+              <tr><td>engine Brier</td><td><b>${d.model.calibration.brier.toFixed(3)}</b></td></tr>
+              <tr><td>category-blind guess</td><td>${d.model.calibration.baseline.toFixed(3)}</td></tr>
+              <tr><td>skill vs blind</td><td><b>${d.model.calibration.skill >= 0 ? '+' : ''}${(d.model.calibration.skill * 100).toFixed(1)}%</b></td></tr>
+              <tr><td>launches scored</td><td>${d.model.calibration.n}</td></tr>
+            </tbody></table>
+            <p class="dsub">The curves are close: launch timing in this snapshot is only weakly category-specific, and the engine's value is the age curve itself, stated with its miss rate rather than asserted.</p>
+          </div>
           <div class="panel"><h3>By category (≥8 tokened peers)</h3><div class="odds-cats">${cats}</div></div>
         </div>
       </div>`;
@@ -553,6 +564,7 @@
     const folds = m.validations.map((v) => `
       <div class="fold"><b>${esc(v.name)}</b><br>train ${v.n_train} / test ${v.n_test}<br>
       <span class="big">${v.spearman_log.toFixed(2)}</span> held-out rank Spearman ρ<br>
+      fitted ÷ actual market cap, median <b>${v.median_multiple.toFixed(2)}×</b><br>
       80% band hits ${v.interval_hit_pct.toFixed(0)}% on held-out rows<br>
       log R² ${v.r2_log.toFixed(3)} · RMSE ${v.rmse_log.toFixed(3)} log-$/unit · median APE ${v.median_ape_pct}%</div>`).join('');
     const coefs = m.coefficients;

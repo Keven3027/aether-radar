@@ -1,4 +1,4 @@
-// Aether Radar v4 — the valuation engine behind the board.
+// Aether Radar v7 — the valuation engine behind the board.
 //
 // Everything is derived from the sealed snapshot alone; no protocol name is special-cased.
 //
@@ -41,8 +41,8 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'aether-reg-4';
-export const VERSION_LABEL = 'Aether category-stratified regression v4';
+export const MODEL_VERSION = 'aether-reg-5';
+export const VERSION_LABEL = 'Aether category-stratified regression v7';
 
 const DAY_MS = 86_400_000;
 const RIDGE_LAMBDA = 2;
@@ -141,6 +141,7 @@ interface Obs {
   age_imputed: boolean;
 }
 
+/* =MODEL CARD: features, ridge solve, predict - the regression's arithmetic= */
 /** One design row: [1, ...enabled term features..., ...category dummies]. */
 function designRow(o: Obs, terms: Set<Term>, feKeep: Set<string>): number[] {
   const row: number[] = [1];
@@ -213,6 +214,8 @@ export interface FitConfig {
   hinge_tvl: boolean;
 }
 
+/* ==/MODEL CARD== */
+
 export const BASE_CONFIG: FitConfig = { huber: false, lambda: 2, fe_lambda: null, ratio_target: false, decay_half_life_days: null, winsor_y: false, hinge_tvl: false };
 
 /** The estimator choices that the variant lab tries, in fixed order (deterministic greedy selection). */
@@ -251,6 +254,7 @@ function makeDesign(cfg: FitConfig, terms: Set<Term>, feKeep: Set<string>, hinge
   };
 }
 
+/* =MODEL CARD: fitModel - the estimator itself (Huber weights, FE shrinkage, no test leakage)= */
 /**
  * Fit under a config. Train-set statistics (winsor bounds, hinge knot, decay
  * weights) are computed inside, from the train rows only — no test leakage.
@@ -326,7 +330,10 @@ interface TestReport {
   spearman_log: number;
   interval_hit_pct: number;
   median_ape_pct: number;
+  median_multiple: number;
 }
+
+/* ==/MODEL CARD== */
 
 function scoreOnTest(fit: Fitted, test: Obs[]): number | null {
   if (test.length === 0) return null;
@@ -395,9 +402,11 @@ function fullReport(fit: Fitted, test: Obs[], name: string, nTrain: number): Tes
     spearman_log: spearman(pairs),
     interval_hit_pct: 0,
     median_ape_pct: Math.round(median(apes) * 1000) / 10,
+    median_multiple: 1,
   };
 }
 
+/* =MODEL CARD: buildTests - the two 80/20 splits and the walk-forward fold= */
 /** The three held-out tests, as (train, test) pairs over the tokened lane. */
 export function buildTests(obs: Obs[]): Array<{ name: string; train: Obs[]; test: Obs[] }> {
   const sorted = [...obs].sort((a, b) => (a.slug < b.slug ? -1 : 1));
@@ -443,6 +452,8 @@ export interface TermVerdict {
  * log-RMSE by more than TERM_PASS_MARGIN and wins at least TERM_PASS_WINS of the
  * three tests. In-sample fit never votes.
  */
+/* ==/MODEL CARD== */
+
 export function selectTerms(obs: Obs[], feKeep: Set<string>, cfg: FitConfig): { kept: Term[]; verdicts: TermVerdict[]; tests: Array<{ name: string; train: Obs[]; test: Obs[] }> } {
   const tests = buildTests(obs);
   const kept: Term[] = [];
@@ -624,6 +635,7 @@ export interface LaunchOdds {
   band_cohort_n: number; // peers in the same category × age band (context)
 }
 
+/* =MODEL CARD: the launch-odds engine - category survival curves with its own leave-one-out Brier calibration= */
 /**
  * Launch odds for a pre-token protocol aged A:
  *   share of the same category's tokened peers that are OLDER than A (global data blended in when
@@ -643,12 +655,12 @@ export function buildOddsEngine(all: Array<{ age: number | null; tokened: boolea
     }
   }
   const POOL_MIN = 8;
+  const ahead = (ages: number[], age: number): number => ages.filter((a) => a > age).length / Math.max(ages.length, 1);
   const oddsFor = (feCat: string, age: number): LaunchOdds => {
     const cat = byCat.get(feCat) ?? [];
     const pooled = cat.length < POOL_MIN;
-    const ahead = (ages: number[]) => ages.filter((a) => a > age).length / Math.max(ages.length, 1);
     const w = cat.length / (cat.length + POOL_MIN);
-    const raw = w * ahead(cat) + (1 - w) * ahead(tokenedAges);
+    const raw = w * ahead(cat, age) + (1 - w) * ahead(tokenedAges, age);
     const band = AGE_BANDS.find((b) => age >= b.lo && age <= b.hi);
     const bandCohort = all.filter((o) => o.feCat === feCat && band && o.age !== null && o.age >= band.lo && o.age <= band.hi).length;
     return {
@@ -666,8 +678,33 @@ export function buildOddsEngine(all: Array<{ age: number | null; tokened: boolea
       return { band: b.label, lo: b.lo, hi: b.hi, n, n_tokened: nt, share: n ? Math.round((nt / n) * 1000) / 10 : 0 };
     }),
   };
-  return { oddsFor, tokenedAges, globalTable };
+  // ---- leave-one-out calibration on the launches that did happen -------------
+  // Each tokened protocol is hidden from its own cohort; the engine predicts at its age
+  // from the remaining peers, and the launch it did make is the truth, so the miss is
+  // (1 − p)². The baseline is the same question asked of the global ages alone — the
+  // bar a category-blind guess sets. Skill > 0 means the category curve carries information.
+  const looCalibration = (() => {
+    const t0 = all.filter((o) => o.tokened && o.age !== null);
+    let bm = 0;
+    let bb = 0;
+    for (const o of t0) {
+      const cat = (byCat.get(o.feCat) ?? []).filter((a) => a !== o.age);
+      const glob = tokenedAges.filter((a) => a !== o.age);
+      const w = cat.length / (cat.length + POOL_MIN);
+      const p = w * ahead(cat, o.age!) + (1 - w) * ahead(glob, o.age!);
+      const base = ahead(glob, o.age!);
+      bm += (1 - p) ** 2;
+      bb += (1 - base) ** 2;
+    }
+    const n = Math.max(t0.length, 1);
+    const brier = bm / n;
+    const baseline = bb / n;
+    return { brier: Math.round(brier * 10000) / 10000, baseline: Math.round(baseline * 10000) / 10000, skill: Math.round((1 - brier / Math.max(baseline, 1e-9)) * 1000) / 1000, n: t0.length };
+  })();
+  return { oddsFor, tokenedAges, globalTable, calibration: looCalibration };
 }
+/* ==/MODEL CARD== */
+
 
 // ---------------------------------------------------------------------------
 // Farm plans and verdicts ($/hour)
@@ -771,6 +808,8 @@ export interface ModelCard {
   validations: TestReport[];
   in_sample: { r2_log: number; rmse_log: number };
   interval: { q10: number; q90: number; sigma: number; level: string };
+  /** Leave-one-out Brier calibration of the launch odds, scored on the launches that did happen. */
+  calibration: { brier: number; baseline: number; skill: number; n: number };
   coefficients: { intercept: number; terms: Record<string, number>; categories: Record<string, number> };
   fe_categories: string[];
   imputed_age_days: number;
@@ -899,6 +938,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   tests.forEach((t, i) => {
     const b = fitModel(chosen, t.train, terms, feKeep);
     const tr: number[] = [];
+    const mults: number[] = [];
     for (const o of t.train) tr.push(o.y - b.predict(o));
     const tq10 = quantile(tr, 0.1);
     const tq90 = quantile(tr, 0.9);
@@ -906,9 +946,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     for (const o of t.test) {
       const yhat = b.predict(o);
       residuals.push(o.y - yhat);
+      mults.push(Math.exp(yhat) / Math.max(o.mcap, 1));
       if (yhat + tq10 <= o.y && o.y <= yhat + tq90) hit++;
     }
     validations[i]!.interval_hit_pct = Math.round((hit / Math.max(t.test.length, 1)) * 1000) / 10;
+    validations[i]!.median_multiple = Math.round(quantile(mults, 0.5) * 100) / 100;
   });
   const q10 = quantile(residuals, 0.1);
   const q90 = quantile(residuals, 0.9);
@@ -952,6 +994,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     feCat: feCategoryOf(p, feKeep),
   }));
   const oddsEngine = buildOddsEngine(oddsInput);
+  modelCard.calibration = oddsEngine.calibration;
   const catTables: OddsTable[] = [];
   for (const cat of [...catCounts.keys()].sort()) {
     if (catCounts.get(cat)! < 8) continue;

@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/Keven3027/aether-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/Keven3027/aether-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Aether Radar v4 accounts for **all 758 protocols** in the sealed snapshot across three lanes — nothing is silently dropped:
+Aether Radar v7 accounts for **all 758 protocols** in the sealed snapshot across three lanes — nothing is silently dropped:
 
 - **Tokened (128)** — the category-stratified regression fits log market cap on log TVL, 7-day growth and category fixed effects over these peers; each row reports implied value with an 80% interval, the discount/premium versus the real market cap, and the per-term contribution breakdown.
 - **Pre-token (267)** — implied value plus launch odds read off same-category age cohorts (fraction of the category's older protocols whose token already trades; odds fall with age by construction), each estimate carrying its cohort size, pooled or not.
