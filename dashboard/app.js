@@ -201,7 +201,7 @@
     const preRanked = rows.filter((r) => r.lane === 'pre').length;
     const checks = [
       { ok: rows.length === lanesSum, t: `coverage ${rows.length} = ${d.lanes.tokened} tokened + ${d.lanes.pre} pre + ${d.lanes.excluded} excluded` },
-      { ok: rows.length === lanesSum, t: `board.json ranks the farmable pre-token protocols by expected value (no CEX, bridge or staking products) — the ${d.watchlist_size} watchlist rows all among them; tokened/excluded follow as reference` },
+      { ok: rows.length === lanesSum, t: `board.json ranks all ${rows.length} snapshot protocols by implied value, nothing dropped — the ${d.watchlist_size} watchlist rows all on the board; pre-token rows carry odds and expected value beside the fit` },
       { ok: ranksOk, t: `ranks 1..${rows.length} unique & strictly ordered` },
       { ok: d.watchlist_hits === d.watchlist_size, t: `watchlist ${d.watchlist_hits}/${d.watchlist_size} on the board` },
       { ok: noNan, t: 'no NaN in estimates or intervals' },

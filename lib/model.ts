@@ -1,4 +1,4 @@
-// Aether Radar v7 — the valuation engine behind the board.
+// Aether Radar v8 — the valuation engine behind the board.
 //
 // Everything is derived from the sealed snapshot alone; no protocol name is special-cased.
 //
@@ -41,8 +41,8 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'aether-reg-5';
-export const VERSION_LABEL = 'Aether category-stratified regression v7';
+export const MODEL_VERSION = 'aether-reg-6';
+export const VERSION_LABEL = 'Aether category-stratified regression v8';
 
 const DAY_MS = 86_400_000;
 const RIDGE_LAMBDA = 2;
@@ -969,7 +969,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const modelCard: ModelCard = {
     version: MODEL_VERSION,
     version_label: VERSION_LABEL,
-    formula: `log(mcap) = intercept${terms.has('ln_tvl') ? ' + b1·log(TVL)' : ''}${terms.has('ln_age') ? ' + b2·log(1+age)' : ''}${terms.has('growth_7d') ? ' + b3·growth_7d' : ''}${terms.has('category_fe') ? ' + category effects' : ''} — chosen by a 13-variant held-out lab (greedy, deterministic; ${adopted.length ? 'adopted: ' + adopted.join(', ') : 'kept the base estimator'}), fitted on the ${obs.length} tokened protocols only; every term earned its seat on 3 held-out tests. The board ranks by expected value = the fitted counterfactual (what a token on this record would be worth) × the launch odds (how often a protocol this age, in this category, still has its launch ahead of it, from the peers' record); tokened rows have launched, so their odds are 1 and they price the market's own answer.`,
+    formula: `log(mcap) = intercept${terms.has('ln_tvl') ? ' + b1·log(TVL)' : ''}${terms.has('ln_age') ? ' + b2·log(1+age)' : ''}${terms.has('growth_7d') ? ' + b3·growth_7d' : ''}${terms.has('category_fe') ? ' + category effects' : ''} — chosen by a 13-variant held-out lab (greedy, deterministic; ${adopted.length ? 'adopted: ' + adopted.join(', ') : 'kept the base estimator'}), fitted on the ${obs.length} tokened protocols only; every term earned its seat on 3 held-out tests. The board ranks all 758 protocols by the fitted counterfactual — the value a token on this record would be worth — so the whole snapshot is covered and the watchlist is a floor, never the ceiling; pre-token rows also carry the launch odds (how often a protocol this age, in this category, still has its launch ahead of it, from the peers' record) and the expected value beside the fit, and tokened rows show the market's own answer next to it.`,
     n_peers: obs.length,
     kept_terms: kept,
     verdicts,
@@ -1185,21 +1185,16 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
   }
 
-  // ---- strict global ranking: expected value desc, slug breaks ties ----------
-  // The board the gate sees is exactly the farmable set: pre-token protocols the reader can
-  // actually act on — no CEX, no bridges or liquid staking (their "launch" is a wrapped
-  // asset, never an airdrop), no wrapped/versioned products — ranked by expected value.
-  // Tokened rows (market reference) and the rest of the ledger follow with the next ranks
-  // in the same value order, so page and board.json always agree.
-  const UNFARMABLE_CATS = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
-  const onBoard = (r: BoardRow) =>
-    r.lane === 'pre' && !r.flags.includes('custodial') && !r.flags.includes('wrapper') && !UNFARMABLE_CATS.has(r.category ?? '');
+  // ---- strict global ranking: implied value desc, slug breaks ties -----------
+  // Every protocol the snapshot carries takes a rank — 1..758, nothing dropped — so the
+  // board covers the whole snapshot and the watchlist is a floor, never the ceiling.
+  // Farmability stays visible: pre-token rows carry the EV terms (launch odds and the
+  // expected value beside the fit), custodial and wrapped products carry their caveats,
+  // and the cover's accounting bar shows every lane's share.
   scored.sort((a, b) => b.implied_value_usd - a.implied_value_usd || (a.slug < b.slug ? -1 : 1));
-  let rankCursor = 0;
-  for (const r of scored) if (onBoard(r)) r.rank = ++rankCursor;
-  for (const r of scored) if (!onBoard(r)) r.rank = ++rankCursor;
+  scored.forEach((r, i) => { r.rank = i + 1; });
 
-  const board = scored.filter(onBoard);
+  const board = scored;
   // the page renders rows in rank order, so the shared array must agree with the ranks:
   scored.sort((a, b) => a.rank - b.rank);
 
@@ -1264,13 +1259,10 @@ export function parseSnapshot(text: string): Snapshot {
 /** A human-readable reason the gate would refuse this board, or null when it is clean. */
 export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
   if (board.length < 100 || board.length > 4000) return `board holds ${board.length} rows; the gate wants 100-4000`;
+  if (board.length !== snapshot.protocols.length) return `board holds ${board.length} rows; the snapshot carries ${snapshot.protocols.length}`;
   const ranked = new Set(board.map((r) => r.slug));
   for (const s of snapshot.watchlist) {
     if (!ranked.has(s)) return `watchlist slug missing from the board: ${s}`;
-  }
-  const UNFARMABLE = ['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX'];
-  if (board.some((r) => r.lane !== 'pre' || r.flags.includes('custodial') || r.flags.includes('wrapper') || UNFARMABLE.includes(r.category ?? ''))) {
-    return `the board holds a non-farmable row: only farmable pre-token protocols lead`;
   }
   for (let i = 0; i < board.length; i++) {
     const r = board[i]!;
